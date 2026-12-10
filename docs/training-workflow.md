@@ -106,13 +106,14 @@ moments/settings, normalizers, counters, and RNGs. An optional expected learner
 enforces configuration equality. Loading leaves the caller's CPU RNG unchanged;
 resumption restores saved RNGs after constructing/restoring interaction.
 
-Loading explicitly uses `weights_only=True`, rejects legacy and TorchScript
-archives, and never falls back to unrestricted loading. Only trusted local
-project checkpoints are supported: restricted loading in the pinned PyTorch
-2.5.1 is not a security boundary for hostile files. See the upstream
-[serialization guidance](https://docs.pytorch.org/docs/stable/notes/serialization)
-and [affected-version advisory](https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6).
-No package upgrade is performed by this workflow.
+Load only trusted project checkpoints. The loader explicitly uses
+`weights_only=True`, rejects legacy and TorchScript archives, and never falls
+back to unrestricted loading. See PyTorch's [serialization guidance](https://docs.pytorch.org/docs/2.7/notes/serialization.html#torch-load-with-weights-only-true).
+
+Checkpoints saved under PyTorch 2.7.0 passed fresh-process loading and resume
+in the synthetic CUDA audit. PyTorch 2.5.1 Adam parameter groups lack the
+`decoupled_weight_decay` field expected by the current loader on 2.7.0.
+This prevents both resume and evaluation of checkpoints with that layout.
 
 `resume_training(loaded, environment, exact=False)` restores learner state,
 historical counters, and RNGs, then starts a fresh environment on first collection.

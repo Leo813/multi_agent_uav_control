@@ -134,7 +134,9 @@ interface choices do not imply historical result reproduction.
 
 ## Verification
 
-Use Python 3.10 with CPU PyTorch 2.5.1 and pytest 8.x in an isolated environment.
+The original CPU baseline used Python 3.10, PyTorch 2.5.1, and pytest 8.x.
+The compatibility audit ran these CPU tests on Python 3.11.18 with
+PyTorch 2.7.0+cu128 and pytest 9.1.1.
 From the repository root, run `python -m pytest -q` (or
 `.venv\Scripts\python.exe -m pytest -q` in Windows PowerShell).
 

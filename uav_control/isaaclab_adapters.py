@@ -1,4 +1,4 @@
-"""Tensor-only adapters for the verified Isaac Lab 2.1.0 direct-environment API."""
+"""Tensor-only adapters for the Isaac Lab 2.2.1 direct-environment API."""
 
 import torch
 
@@ -11,7 +11,7 @@ AGENTS = ("Translation", "Yaw")
 class _Adapter:
     def __init__(self, environment, *, bootstrap_truncations=False):
         if bootstrap_truncations:
-            raise ValueError("Isaac Lab 2.1.0 step() does not supply final pre-reset inputs; "
+            raise ValueError("Isaac Lab 2.2.1 step() does not supply final pre-reset inputs; "
                              "bootstrap_truncations must be False")
         self.environment = environment
         self.native = environment.unwrapped
@@ -68,7 +68,7 @@ class IsaacLabMARLAdapter(_Adapter):
 
     def _observations(self, observations):
         local = self._mapping(observations, {"Translation": 21, "Yaw": 9})
-        # v2.1.0 state() concatenates obs_dict in possible_agents order. The
+        # v2.2.1 state() concatenates obs_dict in possible_agents order. The
         # constructor checks that order and state_space; no CPU round trip.
         states = self._tensor(self.native.state(), (self.num_envs, 30))
         return MultiObservation(local, states)

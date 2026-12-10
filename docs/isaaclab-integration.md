@@ -1,10 +1,10 @@
 # Isaac Lab integration
 
-The external UAV tasks target **Isaac Lab 2.1.0, Isaac Sim 4.5.0, and Python 3.10**.
-Compatibility has been inspected at source level and checked with CPU tensor
-tests and native-interface stand-ins. Native simulator execution remains
-unverified. See the [README](../README.md) for prerequisites, installation, and
-training/evaluation commands.
+The external UAV tasks target **Isaac Lab v2.2.1, Isaac Sim 5.0.0, and Python 3.11**.
+The audit checked the tagged framework source, ran the CPU suite, and exercised
+PPO/MAPPO updates and checkpoint playback with synthetic CUDA inputs. Native
+UAV simulation remains unverified. See the [README](../README.md) for
+prerequisites, installation, and training/evaluation commands.
 
 ## Sources and compatibility
 
@@ -21,15 +21,14 @@ they do not select a license for the rest of this project.
 Task adaptations are limited to local quaternion compatibility, removal of unused
 imports, and optional standard-library CSV telemetry in place of pandas output.
 The local `quat_apply_inverse()` preserves the fork's scalar-first quaternion
-formula. It agrees with official `quat_rotate_inverse()` for unit quaternions
-but differs for non-unit inputs; unit-quaternion equivalence alone does not
-justify replacing it.
+formula. Isaac Lab v2.2.1 provides the same `quat_apply_inverse()` formula.
+The two implementations agreed on unit and non-unit inputs on CPU and CUDA.
 Class-preservation tests exclude the documented telemetry setting, gates, and
 CSV reset block; they do not establish simulator-level numerical equivalence.
 
 Both configs retain `CRAZYFLIE_CFG.replace(prim_path="/World/envs/env_.*/Robot")`.
-The [official asset configuration](https://github.com/isaac-sim/IsaacLab/blob/v2.1.0/source/isaaclab_assets/isaaclab_assets/robots/quadcopter.py)
-resolves `{ISAAC_NUCLEUS_DIR}/Robots/Crazyflie/cf2x.usd`. No USD or framework patch
+The [official asset configuration](https://github.com/isaac-sim/IsaacLab/blob/v2.2.1/source/isaaclab_assets/isaaclab_assets/robots/quadcopter.py)
+resolves `{ISAAC_NUCLEUS_DIR}/Robots/Bitcraze/Crazyflie/cf2x.usd`. No USD or framework patch
 is bundled. Asset availability and live articulation behavior require native
 validation.
 
@@ -71,9 +70,9 @@ memory; collectors own copies needed for learning.
 
 The version-specific source contracts are:
 
-- [DirectRLEnv](https://github.com/isaac-sim/IsaacLab/blob/v2.1.0/source/isaaclab/isaaclab/envs/direct_rl_env.py)
+- [DirectRLEnv](https://github.com/isaac-sim/IsaacLab/blob/v2.2.1/source/isaaclab/isaaclab/envs/direct_rl_env.py)
   computes dones/rewards, resets completed rows, then computes returned observations.
-- [DirectMARLEnv](https://github.com/isaac-sim/IsaacLab/blob/v2.1.0/source/isaaclab/isaaclab/envs/direct_marl_env.py)
+- [DirectMARLEnv](https://github.com/isaac-sim/IsaacLab/blob/v2.2.1/source/isaaclab/isaaclab/envs/direct_marl_env.py)
   resets on `all(terminated) OR all(time_out)`, then computes observations. The UAV
   task gives both agents the same physical boundaries. Rewards remain separate.
 - With `state_space=-1`, `state()` concatenates `obs_dict` in `possible_agents`
@@ -107,6 +106,8 @@ Preserved task behavior needs review before research results are interpreted:
 - The native CLI requires the prepared simulator environment even for help;
   supply `--task SARL --help` or `--task MARL --help`. Bare `--help` encounters the
   official helper's preliminary argument parse before task validation completes.
+  This parse also reads process arguments before `main(argv=...)` can use the
+  supplied list.
 
 CPU tests cover source preservation, quaternion math, registration, tensor
 ownership/shapes, state ordering, individual rewards/boundaries, and launcher

@@ -4,11 +4,11 @@ Independent PyTorch PPO and MAPPO for one quadcopter under wind disturbances.
 Isaac Lab supplies physics and GPU-parallel simulation; the project supplies
 the original UAV tasks, tensor adapters, learning algorithms, and training workflow.
 
-**Validation status:** CPU numerical and native-interface stand-in tests pass.
-Native Isaac Lab execution, Crazyflie asset loading, CUDA training, Ubuntu, and
-research performance remain unverified. See the
-[integration limitations](docs/isaaclab-integration.md#limitations-and-validation)
-before interpreting training results.
+The compatibility audit passed all 224 CPU tests. On synthetic CUDA inputs,
+PPO and MAPPO each completed an update, saved and loaded a checkpoint, resumed
+training, and ran deterministic evaluation. Native UAV simulation, Crazyflie
+loading, GUI playback, Ubuntu support, and research performance still need
+validation. See the [integration limitations](docs/isaaclab-integration.md#limitations-and-validation).
 
 ## Architecture
 
@@ -29,14 +29,17 @@ observations. Importing `uav_control` does not load a simulator.
 
 ## Prepared Isaac Lab environment
 
-Initial target: **Windows 11, Python 3.10, Isaac Lab 2.1.0, Isaac Sim 4.5.0**,
-with the GPU driver and CUDA-enabled PyTorch build required by that installation.
-Ubuntu is a secondary target. Prepare the simulator separately using NVIDIA's
-[versioned installation guide](https://isaac-sim.github.io/IsaacLab/v2.1.0/source/setup/installation/pip_installation.html).
-This repository is an external package; it does not modify NVIDIA's framework.
+The native target is **Windows 11, Python 3.11, Isaac Lab v2.2.1, and Isaac Sim
+5.0.0**. The audit used PyTorch `2.7.0+cu128`, NumPy `1.26.0` (required
+`<2`), and Gymnasium `1.2.0`. Ubuntu is a secondary target. Prepare the
+simulator separately using NVIDIA's [v2.2.1 installation guide](https://isaac-sim.github.io/IsaacLab/v2.2.1/source/setup/installation/pip_installation.html).
+
+`v2.2.1` is the Isaac Lab Git release. The audited distributions were
+`isaaclab==0.45.9`, `isaaclab_assets==0.2.2`, `isaaclab_tasks==0.10.47`,
+`isaaclab_rl==0.2.4`, and `isaaclab_mimic==1.0.13`.
 
 Both tasks retain `isaaclab_assets.CRAZYFLIE_CFG.replace(...)`. Isaac Lab resolves
-`{ISAAC_NUCLEUS_DIR}/Robots/Crazyflie/cf2x.usd`; that asset must be accessible
+`{ISAAC_NUCLEUS_DIR}/Robots/Bitcraze/Crazyflie/cf2x.usd`; that asset must be accessible
 in the prepared environment. No robot USD is bundled. Package availability alone
 does not establish that the asset is reachable or cached.
 
@@ -47,20 +50,21 @@ interpreter, not the repository's CPU test `.venv`. From the repository root,
 inspect prerequisites before installing:
 
 ```console
-python -c "import sys, torch, numpy, gymnasium; from importlib.metadata import version; print(sys.version); print('Isaac Lab', version('isaaclab')); print('torch', torch.__version__, 'CUDA build', torch.version.cuda, 'available', torch.cuda.is_available()); print('NumPy', numpy.__version__, 'Gymnasium', gymnasium.__version__); print('setuptools', version('setuptools'), 'wheel', version('wheel'))"
+python -c "import sys, torch, numpy, gymnasium; from importlib.metadata import version; print(sys.executable, sys.version); print('isaaclab distribution', version('isaaclab')); print('torch', torch.__version__, 'CUDA build', torch.version.cuda, 'available', torch.cuda.is_available()); print('NumPy', numpy.__version__, 'Gymnasium', gymnasium.__version__); print('setuptools', version('setuptools'), 'wheel', version('wheel'))"
+```
+
+Confirm the versions above, CUDA availability, `setuptools>=64`, and wheel.
+Then install the project from the repository root.
+
+```console
 python -m pip install --no-deps --no-build-isolation -e .
 ```
 
-Check Python 3.10, Isaac Lab 2.1.0, PyTorch 2.5.1 with the prepared CUDA build,
-NumPy <2, Gymnasium, and existing setuptools >=64 / wheel. Confirm Isaac Sim
-4.5.0 in the simulator installation as well. The tasks need NumPy; pandas,
-matplotlib, and SciPy are not required by the migrated task code.
-
-The PyTorch pin matches Isaac Lab 2.1.0's own requirement. `--no-deps` prevents
-pip from replacing the prepared PyTorch/CUDA stack; it also skips all dependency
-installation and validation. `--no-build-isolation` uses existing build tools.
-Resolve missing prerequisites separately before installation. These installation
-commands have **not been verified in a native Isaac Lab environment**.
+The standalone learner requires `torch==2.7.0`, which accepts
+the tested CUDA build. Native tasks use the simulator, NumPy, and Gymnasium
+from the prepared environment. `--no-deps` skips dependency installation and
+repair. `--no-build-isolation` uses the existing build tools. The audit
+verified editable metadata and built archives. Actual installation is pending.
 
 For a binary Isaac Lab setup, invoke its Python through the external checkout:
 `C:\path\to\IsaacLab\isaaclab.bat -p train_agent.py ...` on Windows, or
