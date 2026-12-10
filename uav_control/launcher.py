@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def build_parser(app_launcher):
-    parser = argparse.ArgumentParser(description="Independent UAV PPO/MAPPO with Isaac Lab 2.1.0")
+    parser = argparse.ArgumentParser(description="Independent UAV PPO/MAPPO with Isaac Lab 2.2.1")
     parser.add_argument("--task", choices=("SARL", "MARL"), required=True)
     parser.add_argument("--mode", choices=("train", "evaluate"), default="train")
     parser.add_argument("--num_envs", type=int, default=None, help="Override original task environment count")
@@ -117,7 +117,7 @@ def main(argv=None):
     try:
         from isaaclab.app import AppLauncher
     except ModuleNotFoundError as error:
-        raise SystemExit("Use a prepared Isaac Lab 2.1.0 / Isaac Sim 4.5.0 Python 3.10 environment; "
+        raise SystemExit("Use a prepared Isaac Lab 2.2.1 / Isaac Sim 5.0.0 Python 3.11 environment; "
                          "the CPU test .venv cannot launch the simulator.") from error
     parser = build_parser(AppLauncher)
     args = parser.parse_args(argv)

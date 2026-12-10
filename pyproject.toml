@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Independent PPO and MAPPO research for quadcopter control with Isaac Lab."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["torch==2.5.1"]
+dependencies = ["torch==2.7.0"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -19,7 +19,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<9"]
+test = ["pytest>=8,<10"]
 
 [project.scripts]
 uav-train = "uav_control.launcher:main"

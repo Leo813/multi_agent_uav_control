@@ -8,7 +8,8 @@
 - Distribution: `multi-agent-uav-control`; import package: `uav_control`.
   Keep the flat package layout and root `pyproject.toml`; add focused modules
   only when needed. Do not depend on skrl, RL-Games, or RSL-RL.
-- Target Python 3.10, Isaac Lab 2.1.0, and Isaac Sim 4.5.0 on Windows 11;
+- Target Python 3.11, Isaac Lab v2.2.1, Isaac Sim 5.0.0, and CUDA-enabled
+  PyTorch 2.7.0 on Windows 11.
   Ubuntu is a secondary target. Installation and usage belong in `README.md`.
 - Keep learning algorithms, rollout collection, environment adapters, and
   training/evaluation lifecycle separate. Ordinary package imports must not
@@ -20,7 +21,7 @@
   registering tasks. Root `train_agent.py` and `uav-train` share one launcher;
   SARL selects PPO and MARL selects Translation/Yaw MAPPO.
 - Preserve tensor shapes, dtype, device placement, and batch semantics in
-  adapters. Isaac Lab 2.1.0 resets internally before returning observations;
+  adapters. Isaac Lab 2.2.1 resets internally before returning observations;
   do not add adapter resets or extra physics steps. Native MARL resets when
   all agents terminate OR all agents time out. Preserve individual rewards and
   boundaries; centralized state order is Translation then Yaw.
@@ -57,13 +58,14 @@
 
 ## Verification and work boundaries
 
-- Use the existing CPU `.venv` for numerical tests and native-interface stand-ins.
+- Run compatibility regressions with the prepared target interpreter. The
+  existing CPU `.venv` also supports numerical tests and native-interface stand-ins.
   Preserve `dev/` mock workflows and the full regression suite. Check GAE
   boundaries, likelihoods/clipping, normalization, storage ownership, per-agent
   routing, resets/truncations, and checkpoint state when changing those areas.
-- Separate CPU software verification from native simulation validation. Report
-  commands, results, and untested parts; mocks do not establish Isaac Lab/CUDA
-  execution, asset loading, performance, or Ubuntu compatibility.
+- Report CPU regression, synthetic CUDA, and native results separately. The
+  next native milestone is a small SARL and MARL run covering asset loading,
+  reset/step, a training update, checkpoint resume, and GUI playback.
 - Request approval before installing packages. Do not modify existing Python or
   Conda environments, simulator installations, CUDA, drivers, or system settings
   without explicit authorization. Preserve prepared PyTorch/CUDA builds through

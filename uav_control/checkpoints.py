@@ -150,8 +150,7 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None) -> LoadedCheck
     """Load a trusted project artifact on CPU, then explicitly place the learner.
 
     Restricted unpickling is mandatory. Legacy/TorchScript archives are rejected;
-    there is no unrestricted fallback. PyTorch 2.5.1 is not a security boundary
-    for hostile files, so checkpoints must come from a trusted local workflow.
+    there is no unrestricted fallback. Load only checkpoints from a trusted workflow.
     """
     with open(path, 'rb') as file:
         if file.read(4) != b'PK\x03\x04' or not zipfile.is_zipfile(file):
