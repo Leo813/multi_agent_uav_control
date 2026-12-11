@@ -4,8 +4,8 @@ The external UAV tasks target **Isaac Lab v2.2.1, Isaac Sim 5.0.0, and Python 3.
 The audit checked the tagged framework source, ran the CPU suite, and exercised
 PPO/MAPPO updates and checkpoint playback with synthetic CUDA inputs. The user
 subsequently reported successful native SARL/MARL training, resume, GUI playback,
-and 80 updates with 512 environments. Milestone 8A below adds isolated motor-math
-validation, not a new native simulation run. See the [README](../README.md) for
+and 80 updates with 512 environments. Milestone 8A below records isolated motor-math
+validation and the subsequent native performance comparison. See the [README](../README.md) for
 prerequisites, installation, and training/evaluation commands.
 
 ## Sources and compatibility
@@ -221,7 +221,7 @@ are identical, one timing set applies to SARL and MARL.
 | 4096 | 68399.600 / 13.537 | 5052.60x | 250661.600 / 37.282 | 6723.39x |
 
 These are isolated host-inclusive timings on this machine, not GPU kernel-only
-latencies or end-to-end training speedups. No native experiment was run for 8A.
+latencies or end-to-end training speedups. The native comparison follows below.
 The local harness, raw samples and JSON results remain under ignored `tmp/`;
 the permanent tests are in `tests/test_motor_forces.py`.
 
@@ -230,7 +230,49 @@ Full regression command:
 Result: **306 passed in 57.41 seconds**, with no failures or skips: 268 CPU/static
 tests and 38 synthetic CUDA tests. The original 224 tests remain included;
 82 tests were added for motor math and the narrow source-preservation exception.
-These results are separate from the user's prior native validation.
+These results are separate from native validation.
+
+**Native benchmark.** Following successful native smoke tests, training,
+checkpoint loading and GUI playback reported by the user, both the original
+(`adbce77`) and vectorized (`396c4af`) implementations completed 80 updates per
+task. Both used 512 environments, fresh policy initialization with seed 0,
+identical task conditions and learning configurations, and the existing Isaac
+Lab 2.2.1 environment on the RTX 3080 Laptop GPU. GPU monitoring sampled at
+approximately one-second intervals (observed median: 1.007 s).
+
+| Metric | SARL original | SARL vectorized | MARL original | MARL vectorized |
+| --- | ---: | ---: | ---: | ---: |
+| Completed updates | 80 | 80 | 80 | 80 |
+| System transitions | 983040 | 983040 | 655360 | 655360 |
+| GPU allocation duration (s) | 158.141 | 81.560 | 130.910 | 94.657 |
+| Allocation-based throughput (transitions/s) | 6216 | 12053 | 5006 | 6924 |
+| Mean active GPU utilization (%) | 33.85 | 35.95 | 32.84 | 34.71 |
+| Peak VRAM (MiB) | 2439 | 2439 | 2445 | 2445 |
+| Mean active GPU power (W) | 20.85 | 21.54 | 21.51 | 21.61 |
+| Peak GPU temperature (C) | 55 | 53 | 55 | 55 |
+
+Allocation duration spans the first through last samples with nonzero GPU
+memory allocation; throughput is system transitions divided by that duration.
+This window can include non-training work and is **not pure training-loop
+throughput**. Active utilization and power average samples with at least
+2000 MiB allocated; peaks cover the monitoring samples. These figures were
+independently recomputed from the original and vectorized logs in ignored
+`outputs/` (`{sarl,marl}-80-*` and `{sarl,marl}-8a-80-*`).
+
+Allocation-based speedup was **1.94x for SARL** (48.43% duration reduction) and
+**1.38x for MARL** (27.69% reduction). Separately, the user reported vectorized
+full process wall-clock durations of 111.93 s (SARL) and 110.96 s (MARL).
+Those process timings are not recorded in the available logs, and equivalent
+original wall-clock timestamps are unavailable; no wall-clock speedup is inferred.
+These are single-run engineering benchmarks, not repeated statistical experiments.
+
+Independent comparison confirmed that all 80 parsed JSON training-update records
+per task agree exactly between implementations, including progress counters,
+rollout summaries and optimization diagnostics; all reported numerical metrics
+are finite. This establishes agreement of reported training statistics for these
+particular runs, not universal bitwise trajectory equivalence. The floating-point
+threshold sensitivity qualification above still applies. Raw logs and checkpoints
+remain untracked.
 
 Read-only inspection identified further candidates; none were modified or
 profiled, so their contribution to low GPU utilization is not established:
@@ -246,6 +288,5 @@ profiled, so their contribution to low GPU utilization is not established:
 | Checkpoint event | `checkpoints._data_only` recursively validates and copies tensors with `.cpu().clone()` before serialization; this is not a per-step transfer. |
 
 Optimization of these paths must preserve validation, storage ownership and
-learning contracts. End-to-end profiling and a bounded native comparison remain
-future work; the user-reported earlier native runs do not validate this change's
-trajectory or training-speed effects.
+learning contracts. Profiling the remaining bottlenecks, repeated native timing
+experiments and broader trajectory comparisons remain future work.
