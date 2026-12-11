@@ -2,8 +2,10 @@
 
 The external UAV tasks target **Isaac Lab v2.2.1, Isaac Sim 5.0.0, and Python 3.11**.
 The audit checked the tagged framework source, ran the CPU suite, and exercised
-PPO/MAPPO updates and checkpoint playback with synthetic CUDA inputs. Native
-UAV simulation remains unverified. See the [README](../README.md) for
+PPO/MAPPO updates and checkpoint playback with synthetic CUDA inputs. The user
+subsequently reported successful native SARL/MARL training, resume, GUI playback,
+and 80 updates with 512 environments. Milestone 8A below adds isolated motor-math
+validation, not a new native simulation run. See the [README](../README.md) for
 prerequisites, installation, and training/evaluation commands.
 
 ## Sources and compatibility
@@ -19,12 +21,15 @@ notices and [BSD-3-Clause terms](../uav_control/tasks/LICENSE.isaaclab) are reta
 they do not select a license for the rest of this project.
 
 Task adaptations are limited to local quaternion compatibility, removal of unused
-imports, and optional standard-library CSV telemetry in place of pandas output.
+imports, optional standard-library CSV telemetry in place of pandas output,
+and the Milestone 8A motor-force vectorization documented below.
 The local `quat_apply_inverse()` preserves the fork's scalar-first quaternion
 formula. Isaac Lab v2.2.1 provides the same `quat_apply_inverse()` formula.
 The two implementations agreed on unit and non-unit inputs on CPU and CUDA.
 Class-preservation tests exclude the documented telemetry setting, gates, and
-CSV reset block; they do not establish simulator-level numerical equivalence.
+CSV reset block, and restore only the exact approved vectorized statement to its
+original loop before hashing. Original fingerprints remain unchanged; these
+tests do not establish simulator-level numerical equivalence.
 
 Both configs retain `CRAZYFLIE_CFG.replace(prim_path="/World/envs/env_.*/Robot")`.
 The [official asset configuration](https://github.com/isaac-sim/IsaacLab/blob/v2.2.1/source/isaaclab_assets/isaaclab_assets/robots/quadcopter.py)
@@ -100,8 +105,8 @@ Preserved task behavior needs review before research results are interpreted:
   on reset. Both tasks retain thrust/moment history across resets for smoothing.
 - Full-batch resets randomize episode ages, including every reset at `num_envs=1`.
   SARL/MARL also differ in wind means, distance shaping, bonuses, and motor limits.
-- Per-environment motor-force loops and synchronous optional telemetry can limit
-  throughput. Legacy CSV columns may differ in length and are padded with blanks;
+- Synchronous optional telemetry can limit throughput. Legacy CSV columns may
+  differ in length and are padded with blanks;
   this does not establish sample alignment. I/O errors warn rather than stop training.
 - The native CLI requires the prepared simulator environment even for help;
   supply `--task SARL --help` or `--task MARL --help`. Bare `--help` encounters the
@@ -112,8 +117,135 @@ Preserved task behavior needs review before research results are interpreted:
 CPU tests cover source preservation, quaternion math, registration, tensor
 ownership/shapes, state ordering, individual rewards/boundaries, and launcher
 checkpoint/resume/evaluation with stand-ins. They do not execute UAV physics.
-Native validation must cover startup, Crazyflie loading, articulation/wrench
+Further native validation should cover articulation/wrench
 behavior, singleton and parallel resets, collision isolation, visualization,
 CUDA learning and evaluation, checkpoint resume, cleanup, and performance.
 Ubuntu execution and research reproducibility also remain unverified. Later
 Isaac Lab versions or patched native reset logic require a new compatibility review.
+
+## Milestone 8A: vectorized motor forces (2026-12-12)
+
+Both `_pre_physics_step` methods now use
+`self.Forces.copy_(fM @ self.fM_to_forces.T)` instead of one matrix-vector
+multiplication per environment. With `A = inverse(M)`, each output row is
+`fM[row] @ A.T`, equivalent to `A @ fM[row]` in column notation. Inputs are
+`[total thrust, Mx, My, Mz]`; outputs retain motor order T1–T4 and shape `[N,4]`.
+`copy_` preserves the existing tensor object/storage, dtype, device and aliases.
+The matrix, controller, physics, rewards, actions, observations, resets, wind,
+termination thresholds and learners are unchanged. This calculation runs once
+per environment step; `_apply_action` runs per physics substep (decimation 2).
+
+Verification used the prepared `env_isaaclab23` interpreter: Python 3.11.18,
+PyTorch 2.7.0+cu128, RTX 3080 Laptop GPU, Windows 11, eight CPU threads.
+Precision settings remained `highest`, CUDA matmul TF32 disabled. Tests extract
+the actual constructor matrices, force statements and `_get_dones` methods via
+AST without importing Isaac Sim. Both tasks were checked independently on CPU
+and CUDA at N = 1, 2, 8, 128, 512, 4096. Their matrices and error results agree.
+
+Ordinary float32 inputs include zero, hover thrust 0.28 N, pure roll/pitch/yaw,
+0.64 N total thrust, cancellation, and seeded uniform thrust in [0, 0.64] N with
+moments in [-0.01, 0.01] N m (seed `801 + N`). Additional threshold inputs use
+seed `1801 + N`, base motor forces in [0.03, 0.10] N, and exact/near-boundary
+targets offset by -8 through +8 float32 epsilon units scaled by
+`max(abs(threshold), 0.07)`. Target forces are transformed with the actual `M`
+in float64 on CPU, then inputs are cast to float32. The +/-5 N change probes
+are synthetic stress cases, not representative controller outputs.
+
+Errors below compare the loop and vectorized float32 results. Relative error
+means `abs(new-old) / max(abs(old), 1e-6 N)` to avoid division by near-zero
+forces. Means aggregate all eight ordinary input families and all environments.
+CPU max absolute, mean absolute and relative errors were **zero at every N**.
+
+| N | CUDA max absolute (N) | CUDA mean absolute (N) | CUDA max relative |
+| ---: | ---: | ---: | ---: |
+| 1 | 0 | 0 | 0 |
+| 2 | 3.72529e-9 | 5.82077e-11 | 6.98628e-8 |
+| 8 | 2.98023e-8 | 4.22006e-10 | 1.09913e-7 |
+| 128 | 5.96046e-8 | 5.66175e-10 | 6.73481e-6 |
+| 512 | 5.96046e-8 | 6.06898e-10 | 4.64455e-5 |
+| 4096 | 5.96046e-8 | 6.29925e-10 | 8.13072e-4 |
+
+Across ordinary inputs CUDA mean absolute error was 6.24998e-10 N. Across
+threshold probes (including current/previous forces), CUDA max absolute error
+was 4.76837e-7 N, mean absolute 1.19086e-8 N, and max floored relative error
+4.94802e-3. CPU threshold errors were zero. All passed the cancellation-aware
+bound `abs(new-old) <= 16*eps*(abs(fM) @ abs(A).T)`, a conservative allowance
+for different rounding/reduction orders in two four-term dot products.
+Regression coverage also checks float64, an independent float64 reference,
+the forward physical relationship `Forces @ M.T ~= fM`, motor order,
+unchanged inputs, and destination identity/storage.
+
+**Numerical equivalence is not bitwise trajectory equivalence.** CPU showed no
+threshold-decision changes. CUDA strict comparisons can change at roundoff
+distance from a boundary. The table counts changed complete native `died`
+decisions out of 4,747 deliberately boundary-focused rows **per case per task**
+(sum of all six N values), using each implementation's current and previous
+forces and neutralizing unrelated altitude/goal/time terminations.
+
+| Boundary targeted | SARL changed dones | MARL changed dones |
+| --- | ---: | ---: |
+| Force < 0 | 95 | 95 |
+| Force > 0.16 N | 51 | 0 (no MARL upper limit) |
+| Change near +0.05 N | 66 | 66 |
+| Change near -0.05 N | 19 | 19 |
+| Change near +5 N | 0 | 23 |
+| Change near -5 N | 0 | 0 |
+
+For changed force-bound predicates the loop result lay exactly on the threshold.
+Changed change-rate predicates were at most 1.86265e-8 N from 0.05 N or
+9.53674e-7 N from 5 N. All predicate changes were confined to measured
+arithmetic differences. Negative/upper force terminations can mask changes in
+the two-motor rate condition; hence predicate counts differ from final dones.
+Repeating with the native `f_check=10` reset guard removed change-rate-induced
+done differences, retaining the 95 negative and 51 SARL upper-limit differences.
+Tests away from thresholds agreed. These artificial counts do not estimate
+their frequency during training. No thresholds or precision settings changed.
+
+The isolated benchmark used identical float32 inputs and preallocated output
+buffers, three warm-ups per implementation and nine alternating-order trials.
+`time.perf_counter_ns()` measured completed wall time, including Python dispatch,
+temporary outputs and destination writes; CUDA synchronized immediately before
+and after each timed block, not per environment. Each trial repeated the loop
+`max(1, min(100, 4096 // N))` times and the vectorized calculation 200 times.
+Reported medians divide block time by repetitions. Input/matrix construction and
+numerical validation were outside timing. Since both matrices and statements
+are identical, one timing set applies to SARL and MARL.
+
+| N | CPU loop / vectorized (microseconds) | Speedup | CUDA loop / vectorized (microseconds) | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 18.183 / 6.186 | 2.94x | 58.924 / 37.748 | 1.56x |
+| 2 | 35.724 / 6.490 | 5.50x | 114.425 / 36.990 | 3.09x |
+| 8 | 136.043 / 6.348 | 21.43x | 457.577 / 39.877 | 11.47x |
+| 128 | 2156.331 / 6.838 | 315.32x | 7093.344 / 38.511 | 184.19x |
+| 512 | 8547.962 / 7.519 | 1136.77x | 28455.950 / 37.464 | 759.55x |
+| 4096 | 68399.600 / 13.537 | 5052.60x | 250661.600 / 37.282 | 6723.39x |
+
+These are isolated host-inclusive timings on this machine, not GPU kernel-only
+latencies or end-to-end training speedups. No native experiment was run for 8A.
+The local harness, raw samples and JSON results remain under ignored `tmp/`;
+the permanent tests are in `tests/test_motor_forces.py`.
+
+Full regression command:
+`C:\Users\USER\anaconda3\envs\env_isaaclab23\python.exe -B -m pytest -q`.
+Result: **306 passed in 57.41 seconds**, with no failures or skips: 268 CPU/static
+tests and 38 synthetic CUDA tests. The original 224 tests remain included;
+82 tests were added for motor math and the narrow source-preservation exception.
+These results are separate from the user's prior native validation.
+
+Read-only inspection identified further candidates; none were modified or
+profiled, so their contribution to low GPU utilization is not established:
+
+| Frequency | Candidate and location |
+| --- | --- |
+| Physics substep | Both tasks' `_apply_action` allocate a thrust tensor and launch separate slice operations before applying the wrench. |
+| Environment step | `_pre_physics_step` rebuilds basis tensors on device and a NumPy inertia matrix; allocates `fM` and many controller/wind intermediates. Observation noise and concatenations allocate again. Optional legacy telemetry performs many synchronous `.item()` calls. Reward bookkeeping loops over reward keys, not environments. |
+| Environment step / completed episode | `collection.EnvironmentSession.step` uses `continuing.any()`, dynamic indexing and `done.nonzero()`, then three `.tolist()` transfers per agent and one Python `Episode` object per completed episode. Native `_reset_idx` extracts three scalars and loops over reward keys; optional CSV writes occur during reset. |
+| Collection and optimization minibatch | `_validation.finite` uses a device reduction in a Python conditional. Networks, normalizers, distributions, rollout validation and losses repeatedly invoke it; CUDA therefore has synchronization opportunities even without explicit `.cpu()`. Distributions are reconstructed for sampling/log probability/entropy. Collection allocates reference tensors and clones observations/actions at ownership boundaries. |
+| Optimization minibatch / epoch | `_optimize_ppo` loops over epochs/minibatches, gathers tensors, validates gradients and accumulates diagnostics. Adaptive learning-rate control extracts KL with `.item()` once per epoch. MAPPO optimizes its two agents sequentially. |
+| Training update | GAE loops backward over the horizon (batched over environments). Rollout snapshots and new buffers allocate/copy; normalizers convert to float64. End-of-update parameter validation performs one finite check per parameter; diagnostics use `.tolist()`, and episode summaries iterate over Python records. |
+| Checkpoint event | `checkpoints._data_only` recursively validates and copies tensors with `.cpu().clone()` before serialization; this is not a per-step transfer. |
+
+Optimization of these paths must preserve validation, storage ownership and
+learning contracts. End-to-end profiling and a bounded native comparison remain
+future work; the user-reported earlier native runs do not validate this change's
+trajectory or training-speed effects.

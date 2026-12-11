@@ -38,6 +38,19 @@ class WithoutTelemetry(ast.NodeTransformer):
 
 def class_fingerprints(source):
     tree = WithoutTelemetry().visit(ast.parse(source, feature_version=(3, 10)))
+    # Restore only the exact approved statement in the two task methods before
+    # comparing with the unchanged upstream fingerprints. All surrounding code,
+    # including the matrix and termination conditions, remains protected.
+    for cls in tree.body:
+        if isinstance(cls, ast.ClassDef) and cls.name in ("QuadcopterEnvSARL", "QuadcopterEnvMARL"):
+            method = next(n for n in cls.body if isinstance(n, ast.FunctionDef)
+                          and n.name == "_pre_physics_step")
+            for index, node in enumerate(method.body):
+                if ast.unparse(node) == "self.Forces.copy_(fM @ self.fM_to_forces.T)":
+                    method.body[index] = ast.parse(
+                        "for env in range(self.num_envs):\n"
+                        "    self.Forces[env, :] = torch.matmul(self.fM_to_forces, fM[env, :])"
+                    ).body[0]
     # Python 3.12 adds empty type_params fields even with the 3.10 grammar.
     return {node.name: hashlib.sha256(ast.dump(node).replace(", type_params=[]", "").encode()).hexdigest()
             for node in tree.body if isinstance(node, ast.ClassDef)}
@@ -57,6 +70,18 @@ def test_preserved_task_classes_and_configuration(task):
     assert spec.entry_point.endswith(f":QuadcopterEnv{task}")
     assert spec.config_entry_point.endswith(f":QuadcopterEnvCfg{task}")
     assert not list((ROOT / "uav_control").rglob("*.usd*"))
+
+
+@pytest.mark.parametrize("task", ["SARL", "MARL"])
+@pytest.mark.parametrize("before,after", [
+    ("fM @ self.fM_to_forces.T", "fM @ self.fM_to_forces"),
+    ("self.d = 0.05", "self.d = 0.06"),
+    ("self.Forces[:, 0] < 0.0", "self.Forces[:, 0] < -0.01"),
+])
+def test_motor_vectorization_exception_keeps_other_source_protections(task, before, after):
+    source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
+    assert before in source
+    assert class_fingerprints(source.replace(before, after)) != class_fingerprints(source)
 
 
 @pytest.mark.parametrize("shape", [(1,), (8,), (2, 3)])

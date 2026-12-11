@@ -59,6 +59,16 @@
       "git_blob": "230c0e55a1a0d35925073c7c9f6b7c2f517b6720"
     }
   },
+  "local_revisions": [
+    {
+      "milestone": "8A",
+      "date": "2026-12-12",
+      "files": ["quadcopter_SARL.py", "quadcopter_MARL.py"],
+      "change": "Replace only the per-environment motor-force matvec loop with self.Forces.copy_(fM @ self.fM_to_forces.T).",
+      "preservation": "Original source references and class fingerprints retained; tests restore only this exact statement to the original loop before fingerprint comparison.",
+      "validation": "CPU/CUDA numerical, buffer-ownership and threshold checks; see docs/isaaclab-integration.md for Milestone 8A results and rounding sensitivity."
+    }
+  ],
   "original_class_fingerprints": {
     "SARL": {
       "QuadcopterEnvWindow": "dca3df249604425c07a3b2ac973def7618f2eb24b978f907982508722ed214f7",

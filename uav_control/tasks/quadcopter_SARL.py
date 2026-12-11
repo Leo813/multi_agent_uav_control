@@ -302,8 +302,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
         fM[:, 0] = self._thrust[:, 0, 2]
         fM[:, 1:4] = self._moment[:, 0, :]
         # Forces = torch.zeros(self.num_envs, 4, device=self.device)
-        for env in range(self.num_envs):
-            self.Forces[env, :] = torch.matmul(self.fM_to_forces, fM[env, :])
+        self.Forces.copy_(fM @ self.fM_to_forces.T)
 
         # thrust_change = self._thrust[:, 0, 2] - self.last_thrust
         # moment_change = self._moment.squeeze() - self.last_moment
