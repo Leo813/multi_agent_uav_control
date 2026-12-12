@@ -51,6 +51,7 @@ def scalar_metrics(record):
     for agent, metrics in record["rollout"].items():
         result.update({f"episode/{agent}/{names[k]}": v for k, v in metrics.items() if v is not None})
     result.update({f"timing/{k}": v for k, v in record.get("timing", {}).items()})
+    result.update(record.get("diagnostics", {}))
     return result
 
 

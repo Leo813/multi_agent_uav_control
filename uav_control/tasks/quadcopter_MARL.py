@@ -525,6 +525,9 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         for key, value in rewards2.items():
             self._episode_sums[key] += value
 
+        if getattr(self, "_physical_diagnostics", None) is not None:
+            self._physical_diagnostics.measure(self, distance_to_goal, {
+                "Translation": (rewards1, reward1), "Yaw": (rewards2, reward2)})
         return {"Translation": reward1, "Yaw": reward2}
 
     def _get_dones(self) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
@@ -555,6 +558,8 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         motor = torch.where(condition, 1.0, 0.0)
         motor_rate = torch.sum(motor, dim=1)
         died = torch.logical_or(died, motor_rate > 1.0)
+        if getattr(self, "_physical_diagnostics", None) is not None:
+            self._physical_diagnostics.boundaries(self, died, time_out, motor_rate)
         # print('motor_rate')
         # print(motor_rate.shape)
         # print('forces')
@@ -648,6 +653,8 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self.check_count[env_ids] = 0.0
         self.bonus[env_ids] = 0.0
         self.f_check[env_ids] = 10.0
+        if getattr(self, "_physical_diagnostics", None) is not None:
+            self._physical_diagnostics.reset(env_ids, self._desired_pos_w[env_ids], default_root_state[:, :3])
 
         # for plotting                                                                                                      ***
         if self.cfg.legacy_telemetry_dir is not None and torch.any(env_ids == 0):

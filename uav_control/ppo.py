@@ -105,7 +105,7 @@ class UpdateDiagnostics:
     approx_kl: float
     clip_fraction: float
     grad_norm: float  # Mean norm BEFORE clipping.
-    policy_entropy: float  # Mean pre-step Gaussian entropy in nats, summed over action dimensions.
+    policy_entropy: float  # Pre-step nats averaged over action dimensions, samples and optimizer steps.
     learning_rate: float  # Rate for the next epoch/update.
     optimizer_steps: int
     samples: int

@@ -39,6 +39,11 @@ def episode_summary(episodes, agents):
     return result
 
 
+def physical_summary(environment):
+    diagnostics = getattr(environment, "physical_diagnostics", None)
+    return {"diagnostics": diagnostics.drain()} if diagnostics is not None else {}
+
+
 class Trainer:
     """Own an environment until close()/context exit; run() adds complete updates.
 
@@ -75,7 +80,8 @@ class Trainer:
                 metrics = ({a: asdict(d) for a, d in diagnostics.items()} if isinstance(diagnostics, dict)
                            else {'policy': asdict(diagnostics)})
                 history.append(dict(progress=asdict(self.progress), optimization=metrics,
-                                    rollout=episode_summary(episodes, self.collector.agents)))
+                                    rollout=episode_summary(episodes, self.collector.agents),
+                                    **physical_summary(self.collector.environment)))
             return history
         except Exception:
             self.close()

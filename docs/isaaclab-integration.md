@@ -22,12 +22,14 @@ they do not select a license for the rest of this project.
 
 Task adaptations are limited to local quaternion compatibility, removal of unused
 imports, optional standard-library CSV telemetry in place of pandas output,
-and the Milestone 8A motor-force vectorization documented below.
+the Milestone 8A motor-force vectorization documented below, and three guarded
+[physical diagnostic calls](physical-diagnostics.md) per task in Milestone 8B+C.
 The local `quat_apply_inverse()` preserves the fork's scalar-first quaternion
 formula. Isaac Lab v2.2.1 provides the same `quat_apply_inverse()` formula.
 The two implementations agreed on unit and non-unit inputs on CPU and CUDA.
 Class-preservation tests exclude the documented telemetry setting, gates, and
-CSV reset block, and restore only the exact approved vectorized statement to its
+CSV reset block. They strip only the exact diagnostic calls at their approved
+done, reward and reset locations and restore the approved vectorized statement to its
 original loop before hashing. Original fingerprints remain unchanged; these
 tests do not establish simulator-level numerical equivalence.
 
@@ -116,9 +118,13 @@ Preserved task behavior needs review before research results are interpreted:
 CPU tests cover source preservation, quaternion math, registration, tensor
 ownership/shapes, state ordering, individual rewards/boundaries, and launcher
 checkpoint/resume/evaluation with stand-ins. They do not execute UAV physics.
-Further native validation should cover articulation/wrench
-behavior, singleton and parallel resets, collision isolation, visualization,
-CUDA learning and evaluation, checkpoint resume, cleanup, and performance.
+Milestone 8B+C headless checks on Windows covered two updates per task at
+64 environments and 100 deterministic evaluation steps at one environment.
+With and without physical diagnostics, the seed-0 training runs matched exactly
+on progress, rollout and optimization records and saved learner and RNG state.
+Six-environment probes verified pre-reset measurements, overlapping reasons
+and partial and full resets. These short checks leave collision isolation,
+physical fidelity and general trajectory equivalence open.
 Ubuntu execution and research reproducibility also remain unverified. Later
 Isaac Lab versions or patched native reset logic require a new compatibility review.
 

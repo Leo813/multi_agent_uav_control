@@ -16,7 +16,7 @@ from .ppo import PPOConfig
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
                         headless=False, rendering_mode=None, output_dir="outputs",
                         managed_outputs=True, checkpoint_interval=100, tensorboard=False,
-                        eval_steps=1000)
+                        physical_diagnostics=False, eval_steps=1000)
 
 
 def _object(value, allowed, label):
@@ -72,7 +72,7 @@ def validate_runtime(runtime):
             raise ValueError(f"runtime.{key} must be an integer >= {minimum}")
     if runtime["seed"] >= 2**32:
         raise ValueError("runtime.seed must be < 2**32")
-    for key in ("headless", "managed_outputs", "tensorboard"):
+    for key in ("headless", "managed_outputs", "tensorboard", "physical_diagnostics"):
         if type(runtime[key]) is not bool:
             raise ValueError(f"runtime.{key} must be bool")
     for key in ("device", "output_dir"):

@@ -6,8 +6,8 @@ the original UAV tasks, tensor adapters, learning algorithms, and training workf
 
 Milestone 8A includes native SARL/MARL training, checkpoint loading/resume, GUI
 playback, and an 80-update performance comparison. The subsequent training
-infrastructure is regression-tested with mocks and still needs bounded native
-integration checks. Ubuntu and research conclusions remain unvalidated. See the
+infrastructure has passed mock and bounded native checks on Windows.
+Ubuntu and research conclusions remain unvalidated. See the
 [integration results and limitations](docs/isaaclab-integration.md#limitations-and-validation).
 
 ## Architecture
@@ -100,15 +100,20 @@ evaluation creates a new directory. `--output-dir` changes the root;
 preserving terminal JSON and explicit `--checkpoint-out`. `--checkpoint-interval 0`
 disables periodic saves but retains the managed final checkpoint.
 
-TensorBoard is optional and uses the same update summaries as JSONL:
+Use `--physical-diagnostics` for [physical measurements, termination reasons
+and reward components](docs/physical-diagnostics.md) during training or evaluation.
+It defaults to off and works independently of TensorBoard and managed files.
+The optional TensorBoard writer uses the same training summaries as JSONL.
 
 ```console
-python train_agent.py --task MARL --config experiment.json --headless --updates 10 --tensorboard
-tensorboard --logdir outputs
+python train_agent.py --task MARL --config experiment.json --headless --updates 10 --tensorboard --physical-diagnostics
 ```
 
-The target environment already has TensorBoard 2.20.0. The project declares a
-`tensorboard` optional dependency; no dependency installation is needed there.
+The target's TensorBoard 2.20.0 event writer works. Its server imports
+`pkg_resources` from `tensorboard.default` for plugin discovery, but the installed
+setuptools 84.2.1 lacks that module. For viewing, use `tensorboard --logdir outputs`
+from the repository root in a separate compatible visualization environment
+with a working TensorBoard server. Leave the simulator environment intact.
 `--no-tensorboard` overrides JSON enablement. Without a requested TensorBoard sink,
 training works without that dependency.
 

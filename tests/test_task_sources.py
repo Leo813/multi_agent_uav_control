@@ -36,13 +36,39 @@ class WithoutTelemetry(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
+def strip_diagnostic_calls(cls):
+    """Permit exactly three guarded calls, each immediately after its native anchor."""
+    single = cls.name == "QuadcopterEnvSARL"
+    terms = ('{"policy": (rewards, reward)}' if single else
+             '{"Translation": (rewards1, reward1), "Yaw": (rewards2, reward2)}')
+    hooks = {
+        "_get_dones": ("died = torch.logical_or(died, motor_rate > 1.0)",
+                       "boundaries(self, died, time_out, motor_rate)"),
+        "_get_rewards": ("for key, value in " + ("rewards" if single else "rewards2") +
+                         ".items():\n    self._episode_sums[key] += value",
+                         f"measure(self, distance_to_goal, {terms})"),
+        "_reset_idx": ("self.f_check[env_ids] = 10.0",
+                       "reset(env_ids, self._desired_pos_w[env_ids], default_root_state[:, :3])"),
+    }
+    for method in cls.body:
+        if isinstance(method, ast.FunctionDef) and method.name in hooks:
+            anchor, call = hooks[method.name]
+            guard = 'if getattr(self, "_physical_diagnostics", None) is not None:\n'
+            expected = ast.parse(guard + "    self._physical_diagnostics." + call).body[0]
+            for i, node in enumerate(method.body):
+                if i and ast.dump(node) == ast.dump(expected) and ast.unparse(method.body[i - 1]) == anchor:
+                    del method.body[i]
+                    break
+
+
 def class_fingerprints(source):
     tree = WithoutTelemetry().visit(ast.parse(source, feature_version=(3, 10)))
-    # Restore only the exact approved statement in the two task methods before
-    # comparing with the unchanged upstream fingerprints. All surrounding code,
+    # Normalize only the guarded calls and the exact vectorized statement
+    # before checking unchanged upstream fingerprints. All surrounding code,
     # including the matrix and termination conditions, remains protected.
     for cls in tree.body:
         if isinstance(cls, ast.ClassDef) and cls.name in ("QuadcopterEnvSARL", "QuadcopterEnvMARL"):
+            strip_diagnostic_calls(cls)
             method = next(n for n in cls.body if isinstance(n, ast.FunctionDef)
                           and n.name == "_pre_physics_step")
             for index, node in enumerate(method.body):
@@ -77,6 +103,9 @@ def test_preserved_task_classes_and_configuration(task):
     ("fM @ self.fM_to_forces.T", "fM @ self.fM_to_forces"),
     ("self.d = 0.05", "self.d = 0.06"),
     ("self.Forces[:, 0] < 0.0", "self.Forces[:, 0] < -0.01"),
+    ("boundaries(self, died, time_out, motor_rate)", "boundaries(self, died, time_out, motor_rate.zero_())"),
+    ("self.check_count > 301.0", "self.check_count > 300.0"),
+    ("-1.5 * moment_change", "-1.0 * moment_change"),
 ])
 def test_motor_vectorization_exception_keeps_other_source_protections(task, before, after):
     source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")

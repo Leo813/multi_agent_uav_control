@@ -19,6 +19,15 @@ class _Adapter:
         self.device = torch.device(self.native.device)
         self.dtype = torch.float32
         self.closed = False
+        self.physical_diagnostics = None
+
+    def enable_physical_diagnostics(self):
+        """Attach before reset. Native extras may be stale and are never sampled."""
+        from .physical_diagnostics import PhysicalDiagnostics
+
+        self.physical_diagnostics = PhysicalDiagnostics(
+            self.num_envs, self.device, upper_limit=isinstance(self, IsaacLabSARLAdapter))
+        self.native._physical_diagnostics = self.physical_diagnostics
 
     def _tensor(self, value, shape, *, boolean=False):
         dtype = torch.bool if boolean else self.dtype
@@ -33,6 +42,8 @@ class _Adapter:
     def close(self):
         if not self.closed:
             self.closed = True
+            if self.physical_diagnostics is not None:
+                self.native._physical_diagnostics = None
             self.environment.close()
 
 

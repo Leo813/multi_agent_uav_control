@@ -33,6 +33,8 @@ def build_parser(app_launcher):
     parser.add_argument("--managed-outputs", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--checkpoint-interval", type=int, default=100, help="Global updates; 0 disables periodic saves")
     parser.add_argument("--tensorboard", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--physical-diagnostics", action=argparse.BooleanOptionalAction, default=False,
+                        help="Report physical measurements and raw reward components")
     # Isaac Lab's argument helper parses the process argv while registering its
     # options. Isolate that probe from caller arguments (including bare --help).
     original_argv = sys.argv
@@ -191,6 +193,8 @@ def _run(args):
         adapter = None
         try:
             adapter = (IsaacLabSARLAdapter if args.task == "SARL" else IsaacLabMARLAdapter)(native)
+            if args.physical_diagnostics:
+                adapter.enable_physical_diagnostics()
             if args.mode == "evaluate":
                 result = evaluate(learner, adapter, max_steps=args.eval_steps)
                 print(json.dumps(result, allow_nan=False))

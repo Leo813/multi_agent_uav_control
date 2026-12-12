@@ -64,6 +64,7 @@ These examples change supported settings, not the project defaults.
 | `output_dir`, `managed_outputs` | `"outputs"`, `true` | `--output-dir`, `--[no-]managed-outputs` |
 | `checkpoint_interval` | `100` completed updates | `--checkpoint-interval` (`0` disables periodic saves) |
 | `tensorboard` | `false` | `--[no-]tensorboard` |
+| `physical_diagnostics` | `false` | `--[no-]physical-diagnostics` |
 | `eval_steps` | `1000` | `--eval-steps` |
 
 Other AppLauncher options remain CLI-only. Isaac Lab still resolves its own
@@ -118,12 +119,16 @@ as global step. Tags include `progress/system_transitions`,
 `episode/policy/return_mean` (or `Translation` / `Yaw`),
 `optimizer/<agent>/policy_loss`, and `timing/transitions_per_second`. Writers flush
 each update and close on exit. Missing TensorBoard is an error only when requested.
-`entropy_loss` retains its existing name. `policy_entropy` separately reports
-Gaussian entropy in nats, summed over action dimensions and averaged over samples,
-minibatches, and epochs using each pre-optimizer-step distribution. It is reported
-even when the entropy-loss coefficient is zero. This diagnostic adds no host
-synchronization or learning-state mutation. Reward-component and termination-reason
-metrics are deferred.
+
+`policy_entropy` reports Gaussian entropy in nats per action coordinate. For each
+pre-step distribution, average over action coordinates, then over samples in
+that minibatch. The update reports the arithmetic mean of these minibatch means
+over optimizer steps across all epochs. Each step has equal weight. This is
+reported even when the regularization coefficient and `entropy_loss` are zero.
+
+Optional [physical diagnostics](physical-diagnostics.md) add a flat
+`diagnostics` mapping to updates and evaluation results. Each key doubles as a
+TensorBoard training tag. Update timing includes any diagnostic work.
 
 Managed checkpoints use the existing atomic version-1 writer at global update
 multiples, plus `final.pt` after successful completion (including zero requested
@@ -140,6 +145,12 @@ status `running`. Preflight, model/task configuration, and AppLauncher startup
 failures occur before a managed run is opened. Status covers the managed
 environment/workflow lifecycle. `--no-managed-outputs` disables all managed
 artifacts but keeps terminal JSON and `--checkpoint-out` exports.
+
+Require a successful exit, `completed` status, expected counters, readable
+artifacts and matching log evidence for managed native acceptance. A failed USD
+load previously produced exit code zero with a failed status. On Windows an
+abrupt Ctrl+Break termination left status at `running` even though the last
+periodic checkpoint remained valid. Verify that checkpoint before resuming.
 
 Evaluation writes `evaluation/results.json` with frozen deterministic results,
 resolved configuration, source checkpoint, seed, and requested step count. It
@@ -307,5 +318,5 @@ checkpoint conflicts and failure recovery, sink cleanup, JSONL/TensorBoard
 agreement, and exact CPU learning-state/RNG equality with sinks enabled/disabled.
 Run the full suite with the prepared target interpreter before native review.
 See [Isaac Lab integration](isaaclab-integration.md) for the separate CPU,
-synthetic CUDA, and native Milestone 8A evidence. The new infrastructure awaits
-bounded native integration; Ubuntu and UAV research conclusions remain unvalidated.
+synthetic CUDA, and native Milestone 8A evidence. Bounded native checks cover
+managed runs on Windows. Ubuntu and UAV research conclusions remain unvalidated.
