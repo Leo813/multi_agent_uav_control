@@ -84,6 +84,7 @@ def run_metadata(args, cfg, learner):
     return dict(git=git, versions=versions, device=str(learner.device), gpu=gpu,
                 cuda_build=torch.version.cuda, num_envs=getattr(cfg.scene, "num_envs", None),
                 physics_dt=getattr(cfg.sim, "dt", None), decimation=getattr(cfg, "decimation", None),
+                randomize_initial_age=cfg.randomize_initial_age,
                 seed=args.seed, rendering_mode=getattr(args, "rendering_mode", None),
                 headless=args.headless, enable_cameras=getattr(args, "enable_cameras", False), mode=args.mode,
                 parent_checkpoint=str(args.checkpoint.expanduser().resolve()) if args.checkpoint else None,

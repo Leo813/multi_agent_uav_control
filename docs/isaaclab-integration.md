@@ -20,8 +20,8 @@ blobs, and original class fingerprints used by the preservation tests. Original
 notices and [BSD-3-Clause terms](../uav_control/tasks/LICENSE.isaaclab) are retained;
 they do not select a license for the rest of this project.
 
-Task adaptations are limited to local quaternion compatibility, removal of unused
-imports, optional standard-library CSV telemetry in place of pandas output,
+Through Milestone 8B+C Phase 3, task adaptations included local quaternion
+compatibility, removal of unused imports, optional CSV telemetry in place of pandas output,
 the Milestone 8A motor-force vectorization documented below, and three guarded
 [physical diagnostic calls](physical-diagnostics.md) per task in Milestone 8B+C.
 The local `quat_apply_inverse()` preserves the fork's scalar-first quaternion
@@ -96,17 +96,39 @@ interaction snapshots: resume restores learner state into fresh physical
 episodes. CUDA resume requires saved RNG states matching the available device
 count; CPU mock checkpoints cannot directly resume CUDA training.
 
+## Phase 4A episode independence
+
+Both native tasks add the scene origin to the fixed local start (0, 0, 1) m
+and goal (−2.5, −2.5, 1.5) m. Goal markers use the same world target.
+CPU scenes explicitly filter clone collisions with the ground as a global
+prim. Replicated GPU scenes use Isaac Lab environment IDs.
+
+MARL Translation observations use columns 1 and 2 of the current body-to-world
+rotation, including immediately after automatic resets. The torque calculation
+reads world angular velocity from the center-of-mass buffer updated by the
+reset writer. The combined link-state cache can still contain pre-reset angular
+velocity at that point. The torque equations and coordinate convention are unchanged.
+
+Each reset clears command history only for the selected rows. Their first
+commands become their own smoothing and motor references before the native
+guard is consumed. MARL uses the separate optional diagnostic component returns.
+Isaac Lab increments age before checking timeout, so the tasks now compare
+against the full 1,000 steps (20 s). See [age settings](training-workflow.md#experiment-configuration).
+The discarded goal draws remain in order. Removing unconditional age draws
+changes RNG sequences relative to Phase 3.
+
+The source tests reverse the specific Phase 4A edits before performing the
+existing Phase 3 and upstream checks. They also pin the shared episode helper.
+Historical checkpoints still load with matching structure, but evaluation and
+resume use the corrected task. Compare task source hashes in run metadata
+before interpreting differences.
+
 ## Limitations and validation
 
 Preserved task behavior needs review before research results are interpreted:
 
-- Fixed world start/goal coordinates overwrite environment-origin offsets.
-  Collision filtering must be checked natively; overlap alone does not prove
-  cross-environment collisions.
-- MARL's observed basis vectors are cached before physics and are not refreshed
-  on reset. Both tasks retain thrust/moment history across resets for smoothing.
-- Full-batch resets randomize episode ages, including every reset at `num_envs=1`.
-  SARL/MARL also differ in wind means, distance shaping, bonuses, and motor limits.
+- Local scenarios are fixed. SARL/MARL differ in wind means, distance shaping,
+  bonuses and motor limits. Goal occupancy remains cumulative.
 - Synchronous optional telemetry can limit throughput. Legacy CSV columns may
   differ in length and are padded with blanks;
   this does not establish sample alignment. I/O errors warn rather than stop training.
@@ -118,13 +140,16 @@ Preserved task behavior needs review before research results are interpreted:
 CPU tests cover source preservation, quaternion math, registration, tensor
 ownership/shapes, state ordering, individual rewards/boundaries, and launcher
 checkpoint/resume/evaluation with stand-ins. They do not execute UAV physics.
-Milestone 8B+C headless checks on Windows covered two updates per task at
+Milestone 8B+C Phase 3 headless checks on Windows covered two updates per task at
 64 environments and 100 deterministic evaluation steps at one environment.
 With and without physical diagnostics, the seed-0 training runs matched exactly
 on progress, rollout and optimization records and saved learner and RNG state.
 Six-environment probes verified pre-reset measurements, overlapping reasons
-and partial and full resets. These short checks leave collision isolation,
-physical fidelity and general trajectory equivalence open.
+and partial and full resets. Phase 4A repeated the training and evaluation
+checks on the corrected tasks. On both CPU and GPU, deliberately overlapping
+clones followed separated controls during free fall and contacted the ground.
+These bounded checks leave broader physical fidelity and general trajectory
+equivalence open.
 Ubuntu execution and research reproducibility also remain unverified. Later
 Isaac Lab versions or patched native reset logic require a new compatibility review.
 

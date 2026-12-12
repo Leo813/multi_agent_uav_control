@@ -18,6 +18,7 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
+from . import _episode
 from ._compat import quat_apply_inverse
 from .telemetry import write_legacy_csv
 ##
@@ -61,6 +62,7 @@ class QuadcopterEnvCfgSARL(DirectRLEnvCfg):
     observation_space = 15
     state_space = 0
     debug_vis = True
+    randomize_initial_age: bool = False
     legacy_telemetry_dir: str | None = None  # Opt-in output; no telemetry during normal training.
 
     ui_window_class_type = QuadcopterEnvWindow
@@ -111,6 +113,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
 
     def __init__(self, cfg: QuadcopterEnvCfgSARL, render_mode: str | None = None, **kwargs):
         super().__init__(cfg, render_mode, **kwargs)
+        self._randomize_initial_age = cfg.randomize_initial_age
 
         # Total thrust and moment applied to the base of the quadcopter
         self._actions = torch.zeros(self.num_envs, gym.spaces.flatdim(self.single_action_space), device=self.device)
@@ -251,12 +254,15 @@ class QuadcopterEnvSARL(DirectRLEnv):
         self._terrain = self.cfg.terrain.class_type(self.cfg.terrain)
         # clone and replicate
         self.scene.clone_environments(copy_from_source=False)
+        # Replicated GPU scenes already filter by environment ID.
+        if self.device == "cpu":
+            self.scene.filter_collisions(global_prim_paths=[self.cfg.terrain.prim_path])
         # add lights
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
 
     def _pre_physics_step(self, actions: torch.Tensor):
-        self.last_pos = self._robot.data.root_link_pos_w
+        self.last_pos.copy_(self._robot.data.root_link_pos_w)
 
         self.e1[:, :] = torch.tensor([1.0, 0.0, 0.0], device=self.device)
         self.e2[:, :] = torch.tensor([0.0, 1.0, 0.0], device=self.device)
@@ -303,6 +309,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
         fM[:, 1:4] = self._moment[:, 0, :]
         # Forces = torch.zeros(self.num_envs, 4, device=self.device)
         self.Forces.copy_(fM @ self.fM_to_forces.T)
+        _episode.reference_first_command(self)
 
         # thrust_change = self._thrust[:, 0, 2] - self.last_thrust
         # moment_change = self._moment.squeeze() - self.last_moment
@@ -437,7 +444,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
         return reward
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
-        time_out = self.episode_length_buf >= self.max_episode_length - 1
+        time_out = self.episode_length_buf >= self.max_episode_length
 
         died = torch.logical_or(self._robot.data.root_link_pos_w[:, 2] < 0.05, self._robot.data.root_link_pos_w[:, 2] > 3.0)
 
@@ -497,9 +504,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
 
         self._robot.reset(env_ids)
         super()._reset_idx(env_ids)
-        if len(env_ids) == self.num_envs:
-            # Spread out the resets to avoid spikes in training when many environments reset at a similar time
-            self.episode_length_buf = torch.randint_like(self.episode_length_buf, high=int(self.max_episode_length))
+        _episode.initialize_age(self, env_ids)
 
         self._actions[env_ids] = 0.0
 
@@ -509,31 +514,16 @@ class QuadcopterEnvSARL(DirectRLEnv):
 
         # Sample new commands
         self.dFactor = 0.75  # 1.25, 0.85, 0.5, ... <=> (2, 3, 5, ...)
-        self._desired_pos_w[env_ids, :2] = torch.zeros_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
-        #
-        # xp = torch.sqrt(torch.square(self._desired_pos_w[env_ids, :2]))
-        # self._desired_pos_w[env_ids, :2] *= (2 - torch.tanh(1.5 * (xp - 2.0)))
-        #
-        self._desired_pos_w[env_ids, :2] += self._terrain.env_origins[env_ids, :2]
-        self._desired_pos_w[env_ids, 2] = torch.zeros_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
+        # Preserve the historical discarded goal draws and their RNG order.
+        torch.empty_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
+        torch.empty_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
 
         # Reset robot state
         joint_pos = self._robot.data.default_joint_pos[env_ids]
         joint_vel = self._robot.data.default_joint_vel[env_ids]
         default_root_state = self._robot.data.default_root_state[env_ids]
-        default_root_state[:, :3] += self._terrain.env_origins[env_ids]
+        _episode.place_scenario(self, env_ids, default_root_state)
 
-        # for testing scenario                                                                                              ***
-        # scenario 1.
-        # goal point
-        self._desired_pos_w[env_ids, 0] = -2.5 #(-5.0, 2.5) #-2.5
-        self._desired_pos_w[env_ids, 1] = -2.5 #(-4.5, 4.5) #-2.5
-        self._desired_pos_w[env_ids, 2] = 1.5
-        # starting point
-        default_root_state[:, 0] = 0.0
-        default_root_state[:, 1] = 0.0
-        default_root_state[:, 2] = 1.0
-        ###
         self._robot.write_root_link_pose_to_sim(default_root_state[:, :7], env_ids)
         self._robot.write_root_com_velocity_to_sim(default_root_state[:, 7:], env_ids)
         self._robot.write_joint_state_to_sim(joint_pos, joint_vel, None, env_ids)
@@ -546,11 +536,10 @@ class QuadcopterEnvSARL(DirectRLEnv):
         self.gauss_wind_seed[env_ids, 1] = 1.0 #torch.zeros_like(self.gauss_wind_seed[env_ids, 1]).uniform_(-1.5, 1.5)
         # self.wind_vel[env_ids, 0] = torch.zeros_like(self.wind_vel[env_ids, 0]).normal_(0.0, 1.0)  # -1.0  # m/s
         # self.wind_vel[env_ids, 1] = torch.zeros_like(self.wind_vel[env_ids, 1]).normal_(0.0, 1.0)
-        self.wind_vel[env_ids, 2] = 0.0
+        self.wind_vel[env_ids] = 0.0
         self.external_forces[env_ids, :] = 0.0
 
-        self.last_pos[env_ids, :] = 0.0
-        self.Forces[env_ids, :] = 0.0  # 8/05
+        _episode.clear_history(self, env_ids)
 
         # reset goal bonus
         self.check[env_ids] = 0.0

@@ -100,9 +100,9 @@ class ScriptedTask(NativeStandIn):
         self.last_pos = self.data.root_link_pos_w.clone()
         self.data.root_link_pos_w[:, 0] = self.steps
         if self.steps == 2:
-            self.episode_length_buf[0] = 99
+            self.episode_length_buf[0] = self.max_episode_length
         if self.steps == 5:
-            self.episode_length_buf[:] = 99
+            self.episode_length_buf[:] = self.max_episode_length
         terminated, truncated = self.dones(self)
         self.reset_buf = ((terminated["Yaw"] | truncated["Yaw"]) if self.multi else terminated | truncated)
         rewards = self.rewards(self)
@@ -141,7 +141,7 @@ def test_individual_reasons_and_overlaps(multi, reason):
         task.check_count[0] = 301
         task._desired_pos_w[0, 0] = 1.  # Match the scripted first step.
     else:
-        task.episode_length_buf[0] = 99
+        task.episode_length_buf[0] = task.max_episode_length
     task.step(None)
     d = adapter.physical_diagnostics.drain()
     if multi and reason == "excessive_motor_force":
@@ -205,7 +205,7 @@ def test_terminal_values_and_partial_returns_across_drains(multi):
 def test_native_storage_reuse_cannot_change_pending_measurements(multi):
     task, adapter = setup_task(multi)
     adapter.reset()
-    task.episode_length_buf[:] = 99
+    task.episode_length_buf[:] = task.max_episode_length
     _, raw, _, _, extras = task.step(None)
     rewards = raw if multi else {"policy": raw}
     expected = {agent: reward.double().mean().item() for agent, reward in rewards.items()}

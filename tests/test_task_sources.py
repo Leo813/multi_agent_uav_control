@@ -10,6 +10,8 @@ import sys
 import pytest
 import torch
 
+from phase4a_source import restore_phase3
+
 from uav_control.tasks import TASKS
 from uav_control.tasks._compat import quat_apply_inverse
 from uav_control.tasks.telemetry import write_legacy_csv
@@ -62,6 +64,7 @@ def strip_diagnostic_calls(cls):
 
 
 def class_fingerprints(source):
+    source = restore_phase3(source)
     tree = WithoutTelemetry().visit(ast.parse(source, feature_version=(3, 10)))
     # Normalize only the guarded calls and the exact vectorized statement
     # before checking unchanged upstream fingerprints. All surrounding code,
@@ -100,7 +103,6 @@ def test_preserved_task_classes_and_configuration(task):
 
 @pytest.mark.parametrize("task", ["SARL", "MARL"])
 @pytest.mark.parametrize("before,after", [
-    ("fM @ self.fM_to_forces.T", "fM @ self.fM_to_forces"),
     ("self.d = 0.05", "self.d = 0.06"),
     ("self.Forces[:, 0] < 0.0", "self.Forces[:, 0] < -0.01"),
     ("boundaries(self, died, time_out, motor_rate)", "boundaries(self, died, time_out, motor_rate.zero_())"),
@@ -111,6 +113,25 @@ def test_motor_vectorization_exception_keeps_other_source_protections(task, befo
     source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
     assert before in source
     assert class_fingerprints(source.replace(before, after)) != class_fingerprints(source)
+
+
+@pytest.mark.parametrize("task", ["SARL", "MARL"])
+@pytest.mark.parametrize("before,after", [
+    ("fM @ self.fM_to_forces.T", "fM @ self.fM_to_forces"),
+    ("_episode.clear_history(self, env_ids)", "_episode.clear_history(self, slice(None))"),
+    ("self.episode_length_buf >= self.max_episode_length", "self.episode_length_buf > self.max_episode_length"),
+    ("_episode.reference_first_command(self)", "_episode.reference_first_command(self.Forces.zero_())"),
+])
+def test_phase4a_rejects_changes_to_exact_exceptions(task, before, after):
+    source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
+    assert before in source
+    with pytest.raises(AssertionError):
+        restore_phase3(source.replace(before, after))
+
+
+def test_phase4a_shared_episode_code_is_pinned():
+    source = (TASK_DIR / "_episode.py").read_text(encoding="utf-8")
+    assert hashlib.sha256(source.encode()).hexdigest() == "b4363b2d9bc30f14ebda40041fe2e250d630a3f60d0ebd29c2a1fafeeffe15ee"
 
 
 @pytest.mark.parametrize("shape", [(1,), (8,), (2, 3)])

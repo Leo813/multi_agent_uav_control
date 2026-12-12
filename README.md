@@ -103,6 +103,10 @@ disables periodic saves but retains the managed final checkpoint.
 Use `--physical-diagnostics` for [physical measurements, termination reasons
 and reward components](docs/physical-diagnostics.md) during training or evaluation.
 It defaults to off and works independently of TensorBoard and managed files.
+Episodes start at age zero. Fresh training can opt into staggered initial
+timeouts with `--randomize-initial-age`. Evaluation and resume always start at
+zero. Review [Phase 4A task changes](docs/isaaclab-integration.md#phase-4a-episode-independence)
+before comparing runs or reusing older checkpoints.
 The optional TensorBoard writer uses the same training summaries as JSONL.
 
 ```console

@@ -65,7 +65,15 @@ These examples change supported settings, not the project defaults.
 | `checkpoint_interval` | `100` completed updates | `--checkpoint-interval` (`0` disables periodic saves) |
 | `tensorboard` | `false` | `--[no-]tensorboard` |
 | `physical_diagnostics` | `false` | `--[no-]physical-diagnostics` |
+| `randomize_initial_age` | `false` | `--[no-]randomize-initial-age` |
 | `eval_steps` | `1000` | `--eval-steps` |
+
+Fresh training can stagger initial timeouts by sampling integer ages uniformly
+from zero through 999 on its first reset only. This shortens the first available
+time horizon. Lengths, returns and diagnostics count only actual steps from the
+reset pose. All subsequent resets start at zero, including full batches.
+Evaluation and native resume force this option off, even with a reused config.
+Both `config.json` and `metadata.json` record the effective value.
 
 Other AppLauncher options remain CLI-only. Isaac Lab still resolves its own
 environment variables and launch options; metadata records the effective

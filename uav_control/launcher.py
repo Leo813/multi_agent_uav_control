@@ -35,6 +35,8 @@ def build_parser(app_launcher):
     parser.add_argument("--tensorboard", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--physical-diagnostics", action=argparse.BooleanOptionalAction, default=False,
                         help="Report physical measurements and raw reward components")
+    parser.add_argument("--randomize-initial-age", action=argparse.BooleanOptionalAction, default=False,
+                        help="Stagger timeouts only on the first reset of fresh training")
     # Isaac Lab's argument helper parses the process argv while registering its
     # options. Isolate that probe from caller arguments (including bare --help).
     original_argv = sys.argv
@@ -113,6 +115,8 @@ def prepare_experiment(args, loaded=None):
         validate_learner(args.task, loaded.learner)
     experiment = resolve(args.task, document, overrides,
                          configuration(loaded.learner) if loaded else None)
+    if args.mode != "train" or args.checkpoint is not None:
+        experiment["runtime"]["randomize_initial_age"] = False
     for key, value in experiment["runtime"].items():
         setattr(args, key, value)
     if "device" in document.get("runtime", {}):
@@ -182,6 +186,7 @@ def _run(args):
         cfg.scene.num_envs = args.num_envs
     cfg.sim.device = args.device
     cfg.seed = args.seed
+    cfg.randomize_initial_age = args.randomize_initial_age
     cfg.legacy_telemetry_dir = (str(args.legacy_telemetry_dir.expanduser().resolve())
                                 if args.legacy_telemetry_dir is not None else None)
     learner = loaded.learner if loaded else make_learner(args.task, args.device, experiment)

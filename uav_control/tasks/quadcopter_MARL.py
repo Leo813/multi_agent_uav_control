@@ -18,6 +18,7 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
+from . import _episode
 from ._compat import quat_apply_inverse
 from .telemetry import write_legacy_csv
 
@@ -70,6 +71,7 @@ class QuadcopterEnvCfgMARL(DirectMARLEnvCfg):
     observation_spaces = {"Translation": 21, "Yaw": 9}
     state_space = -1
     debug_vis = True
+    randomize_initial_age: bool = False
     legacy_telemetry_dir: str | None = None  # Opt-in output; no telemetry during normal training.
 
     ui_window_class_type = QuadcopterEnvWindowMARL
@@ -150,6 +152,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
 
     def __init__(self, cfg: QuadcopterEnvCfgMARL, render_mode: str | None = None, **kwargs):
         super().__init__(cfg, render_mode, **kwargs)
+        self._randomize_initial_age = cfg.randomize_initial_age
 
         # Total thrust and moment applied to the base of the quadcopter
         # self._actions = torch.zeros(self.num_envs, gym.spaces.flatdim(self.single_action_space), device=self.device)
@@ -170,23 +173,6 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self.o_b1 = torch.zeros(self.num_envs, 1, 3, device=self.device)
         self.o_b2 = torch.zeros(self.num_envs, 1, 3, device=self.device)
 
-        # Logging
-        self._episode_sums = {
-            key: torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-            for key in [
-                "lin_vel",
-                "ang_vel",
-                "distance_to_goal",
-                "encouraging",
-                "exceeding_thrust_limit1",
-                "exceeding_thrust_limit2",
-                "exceeding_thrust_limit3",
-                "exceeding_thrust_limit4",
-                "thrust_smoothing",
-                "moment_smoothing",
-                "goal",
-            ]
-        }
         # Get specific body indices
         self._body_id = self._robot.find_bodies("body")[0]
         self._robot_mass = self._robot.root_physx_view.get_masses()[0].sum()
@@ -301,13 +287,15 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self._terrain = self.cfg.terrain.class_type(self.cfg.terrain)
         # clone, filter, and replicate
         self.scene.clone_environments(copy_from_source=False)
-        self.scene.filter_collisions(global_prim_paths=[self.cfg.terrain.prim_path])
+        # Replicated GPU scenes already filter by environment ID.
+        if self.device == "cpu":
+            self.scene.filter_collisions(global_prim_paths=[self.cfg.terrain.prim_path])
         # add lights
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
 
     def _pre_physics_step(self, actions: torch.Tensor):
-        self.last_pos = self._robot.data.root_link_pos_w
+        self.last_pos.copy_(self._robot.data.root_link_pos_w)
 
         act1 = actions["Translation"].clone().clamp(-1.0, 1.0)
         act2 = actions["Yaw"].clone().clamp(-1.0, 1.0)
@@ -322,7 +310,8 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self.J = np.diag([0.000023951, 0.000023951, 0.000032347])  # inertia matrix of quad, [kg m2]
 
         R = matrix_from_quat(self._robot.data.root_link_state_w[:, 3:7])
-        W = self._robot.data.root_link_state_w[:, 10:13]  # / self.W_lim ##need to change
+        # Same world angular velocity, read from the buffer refreshed by the reset writer.
+        W = self._robot.data.root_com_ang_vel_w
         # print(R[3])
         b1, b2 = R @ self.e1.view(self.num_envs, 3, 1), R @ self.e2.view(self.num_envs, 3, 1)
 
@@ -355,6 +344,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         fM[:, 0] = self._thrust[:, 0, 2]
         fM[:, 1:4] = self._moment[:, 0, :]
         self.Forces.copy_(fM @ self.fM_to_forces.T)
+        _episode.reference_first_command(self)
 
         # thrust_change = self._thrust[:, 0, 2] - self.last_thrust
         # moment_change = self._moment.squeeze() - self.last_moment
@@ -433,6 +423,9 @@ class QuadcopterEnvMARL(DirectMARLEnv):
 
         noise = torch.zeros_like(self.external_forces).normal_(0.0, 0.003)
 
+        # The controller used the pre-step orientation. Read current body axes
+        # after physics and any automatic resets (columns of body-to-world R).
+        rotation = matrix_from_quat(self._robot.data.root_link_quat_w)
         obs1 = torch.cat(
             [
                 self._robot.data.root_com_lin_vel_b,
@@ -440,8 +433,8 @@ class QuadcopterEnvMARL(DirectMARLEnv):
                 self._robot.data.projected_gravity_b,
                 desired_pos_b,
                 # rotational matrix
-                self.o_b1.squeeze(dim=1),
-                self.o_b2.squeeze(dim=1),
+                rotation[:, :, 0],
+                rotation[:, :, 1],
                 # wind vel
                 self.external_forces + noise,
             ],
@@ -517,21 +510,14 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         }
         reward2 = torch.sum(torch.stack(list(rewards2.values())), dim=0)
 
-        # Logging
-        for key, value in rewards1.items():
-            self._episode_sums[key] += value
-            # print("haha")
-            # print(reward.shape)
-        for key, value in rewards2.items():
-            self._episode_sums[key] += value
-
+        # Optional diagnostics own separate per-agent component returns.
         if getattr(self, "_physical_diagnostics", None) is not None:
             self._physical_diagnostics.measure(self, distance_to_goal, {
                 "Translation": (rewards1, reward1), "Yaw": (rewards2, reward2)})
         return {"Translation": reward1, "Yaw": reward2}
 
     def _get_dones(self) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        time_out = self.episode_length_buf >= self.max_episode_length - 1
+        time_out = self.episode_length_buf >= self.max_episode_length
         died = torch.logical_or(
             self._robot.data.root_link_pos_w[:, 2] < 0.05, self._robot.data.root_link_pos_w[:, 2] > 3.0,
         )
@@ -576,59 +562,23 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         if env_ids is None or len(env_ids) == self.num_envs:
             env_ids = self._robot._ALL_INDICES
 
-        # Logging
-        final_distance_to_goal = torch.linalg.norm(
-            self._desired_pos_w[env_ids] - self._robot.data.root_link_pos_w[env_ids], dim=1
-        ).mean()
-        '''
-        extras = dict()
-        for key in self._episode_sums.keys():
-            episodic_sum_avg = torch.mean(self._episode_sums[key][env_ids])
-            extras["Episode_Reward/" + key] = episodic_sum_avg / self.max_episode_length_s
-            self._episode_sums[key][env_ids] = 0.0
-        self.extras["log"] = dict()
-        self.extras["log"].update(extras)
-        extras = dict()
-        extras["Episode_Termination/died"] = torch.count_nonzero(self.reset_terminated[env_ids]).item()
-        extras["Episode_Termination/time_out"] = torch.count_nonzero(self.reset_time_outs[env_ids]).item()
-        extras["Metrics/final_distance_to_goal"] = final_distance_to_goal.item()
-        self.extras["log"].update(extras)
-        '''
-
         self._robot.reset(env_ids)
         super()._reset_idx(env_ids)
-        if len(env_ids) == self.num_envs:
-            # Spread out the resets to avoid spikes in training when many environments reset at a similar time
-            self.episode_length_buf = torch.randint_like(self.episode_length_buf, high=int(self.max_episode_length))
+        _episode.initialize_age(self, env_ids)
 
         # self._actions[env_ids] = 0.0
 
         # Sample new commands
         self.dFactor = 0.75  # 1.25, 0.85, 0.5, ... <=> (2, 3, 5, ...)
-        self._desired_pos_w[env_ids, :2] = torch.zeros_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
-        #
-        # xp = torch.sqrt(torch.square(self._desired_pos_w[env_ids, :2]))
-        # self._desired_pos_w[env_ids, :2] *= (2 - torch.tanh(1.5 * (xp - 2.0)))
-        #
-        self._desired_pos_w[env_ids, :2] += self._terrain.env_origins[env_ids, :2]
-        self._desired_pos_w[env_ids, 2] = torch.zeros_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
+        # Preserve the historical discarded goal draws and their RNG order.
+        torch.empty_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
+        torch.empty_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
 
         # Reset robot state
         joint_pos = self._robot.data.default_joint_pos[env_ids]
         joint_vel = self._robot.data.default_joint_vel[env_ids]
         default_root_state = self._robot.data.default_root_state[env_ids]
-        default_root_state[:, :3] += self._terrain.env_origins[env_ids]
-
-        # for testing scenario                                                                                              ***
-        # scenario 1.
-        # goal point
-        self._desired_pos_w[env_ids, 0] = -2.5 #-3.5  #7.0
-        self._desired_pos_w[env_ids, 1] = -2.5 #-6.0 #5.5
-        self._desired_pos_w[env_ids, 2] = 1.5
-        # starting point
-        default_root_state[:, 0] = 0.0
-        default_root_state[:, 1] = 0.0
-        default_root_state[:, 2] = 1.0
+        _episode.place_scenario(self, env_ids, default_root_state)
 
         self._robot.write_root_link_pose_to_sim(default_root_state[:, :7], env_ids)
         self._robot.write_root_com_velocity_to_sim(default_root_state[:, 7:], env_ids)
@@ -642,11 +592,10 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self.gauss_wind_seed[env_ids, 1] = 0.0 #torch.zeros_like(self.gauss_wind_seed[env_ids, 1]).uniform_(-1.5, 1.5)
         # self.wind_vel[env_ids, 0] = torch.zeros_like(self.wind_vel[env_ids, 0]).normal_(0.0, 1.0) #-1.0  # m/s
         # self.wind_vel[env_ids, 1] = torch.zeros_like(self.wind_vel[env_ids, 1]).normal_(0.0, 1.0)
-        self.wind_vel[env_ids, 2] = 0.0
+        self.wind_vel[env_ids] = 0.0
         self.external_forces[env_ids, :] = 0.0
 
-        self.last_pos[env_ids, :] = 0.0
-        self.Forces[env_ids, :] = 0.0  # 8/05
+        _episode.clear_history(self, env_ids)
 
         # reset goal bonus
         self.check[env_ids] = 0.0

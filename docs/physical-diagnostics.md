@@ -62,7 +62,7 @@ conditions count toward `simultaneous`.
 | `excessive_motor_force` | Any motor above 0.16 N, SARL only. MARL omits this key. |
 | `motor_force_change` | Native motor count > 1. Each motor tests `0.05 < sqrt((ΔF + f_check)²) < 5` with the existing guard offset 10 on the first step and 0 thereafter. The diagnostic uses the already computed count. |
 | `goal_occupancy` | Updated cumulative in-region count > 301. Leaving the region does not clear it. This cannot establish consecutive hovering. |
-| `timeout` | Episode length buffer ≥ maximum episode length minus one. Full resets retain native episode-age randomization. |
+| `timeout` | Incremented age reaches the configured maximum (1,000 control steps). Only the first reset of fresh training can opt in to [staggered ages](training-workflow.md#experiment-configuration). |
 | `simultaneous` | At least two of the above conditions, including timeout, on one transition. |
 | `terminated`, `truncated`, `both` | Native termination, timeout, and their intersection. Completions equal terminated plus truncated minus both. MARL resets when all agents terminate or all time out. These tasks share the flags. |
 
@@ -72,8 +72,9 @@ conditions count toward `simultaneous`.
 environment contributions per transition before learner reward scaling.
 `episode_return_mean` averages undiscounted whole-episode component sums over
 episodes ending in the window. Separate accumulators use the original term
-dictionaries directly, independent of historical task logging. Shared terms
-appear once in each agent's own return. All outputs are in reward units.
+dictionaries directly. These are the sole MARL component accumulators. Shared
+terms appear once in each agent's own return. Only reset rows are cleared.
+All outputs are in reward units.
 
 For the current tasks, h = 0.02 s, D is goal distance (m), Dprev uses the
 task's stored previous position, and C is the cumulative in-region count.
@@ -92,7 +93,8 @@ SARL's `policy` receives every term. The last column specifies MARL recipients.
 `reward_components/<agent>/reconstruction_error_max` is the maximum absolute
 difference between the float64 sum of the recorded terms and the task's raw
 reward across all window transitions. Small rounding differences are expected.
-Smoothing terms include the task's existing history even on first steps.
+Both smoothing terms are zero on the first command after each reset. From
+step two they compare consecutive commands from that episode.
 
 These summaries cannot establish measured rotor response, continuous-time
 extrema, sustained hover success or curriculum performance. They preserve the
