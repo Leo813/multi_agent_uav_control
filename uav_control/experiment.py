@@ -1,0 +1,147 @@
+"""Validated JSON experiments around the existing network/learner dataclasses.
+
+No models are constructed here; configuration resolution consumes no learning RNG.
+Import lazily from the launcher so ordinary package imports stay torch-free.
+"""
+
+from dataclasses import asdict, fields
+import json
+from pathlib import Path
+
+from .mappo import MAPPOConfig
+from .networks import NetworkConfig
+from .ppo import PPOConfig
+
+
+RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
+                        headless=False, rendering_mode=None, output_dir="outputs",
+                        managed_outputs=True, checkpoint_interval=100, tensorboard=False,
+                        eval_steps=1000)
+
+
+def _object(value, allowed, label):
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be an object")
+    unknown = set(value) - set(allowed)
+    if unknown:
+        raise ValueError(f"Unknown {label} fields: {', '.join(sorted(unknown))}")
+    return value
+
+
+def _pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON field: {key}")
+        result[key] = value
+    return result
+
+
+def read_config(path):
+    if path is None:
+        return {}
+    try:
+        def invalid_number(value):
+            raise ValueError(f"Invalid JSON number: {value}")
+        document = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_pairs,
+                              parse_constant=invalid_number)
+        _object(document, ("task", "runtime", "networks", "learners"), "experiment")
+        _object(document.get("runtime", {}), RUNTIME_DEFAULTS, "runtime")
+        return document
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot read experiment configuration {path}: {error}") from error
+
+
+def defaults(task):
+    if task == "SARL":
+        return {"policy": NetworkConfig()}, {"policy": PPOConfig()}
+    if task == "MARL":
+        networks = {a: NetworkConfig(obs, act, (32, 32), shared=False, critic_observation_dim=30)
+                    for a, obs, act in (("Translation", 21, 4), ("Yaw", 9, 1))}
+        return networks, {a: MAPPOConfig() for a in networks}
+    raise ValueError("task must be SARL or MARL")
+
+
+def validate_runtime(runtime):
+    for key in ("updates", "seed", "checkpoint_interval", "eval_steps", "num_envs"):
+        value = runtime[key]
+        if key == "num_envs" and value is None:
+            continue
+        minimum = 1 if key in ("num_envs", "eval_steps") else 0
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"runtime.{key} must be an integer >= {minimum}")
+    if runtime["seed"] >= 2**32:
+        raise ValueError("runtime.seed must be < 2**32")
+    for key in ("headless", "managed_outputs", "tensorboard"):
+        if type(runtime[key]) is not bool:
+            raise ValueError(f"runtime.{key} must be bool")
+    for key in ("device", "output_dir"):
+        if not isinstance(runtime[key], str) or not runtime[key].strip():
+            raise ValueError(f"runtime.{key} must be a nonempty string")
+    import torch
+    try:
+        device = torch.device(runtime["device"])
+    except (RuntimeError, ValueError) as error:
+        raise ValueError("runtime.device must be a torch device") from error
+    if device.type not in ("cpu", "cuda"):
+        raise ValueError("Native runtime.device must be cpu or cuda")
+    if runtime["rendering_mode"] not in (None, "balanced", "performance", "quality"):
+        raise ValueError("runtime.rendering_mode must be null, balanced, performance, or quality")
+    if runtime["tensorboard"] and not runtime["managed_outputs"]:
+        raise ValueError("TensorBoard requires managed outputs")
+
+
+def resolve(task, document=None, runtime_overrides=None, checkpoint_configuration=None):
+    """Defaults -> JSON -> explicit runtime CLI; checkpoint learning config wins.
+
+    Checkpoint conflicts compare only fields actually supplied by the user, not
+    fresh-run defaults. Dimensions may be repeated but cannot be changed.
+    """
+    document = _object(document if document is not None else {},
+                       ("task", "runtime", "networks", "learners"), "experiment")
+    if document.get("task", task) != task:
+        raise ValueError("JSON task does not match --task")
+    runtime = dict(RUNTIME_DEFAULTS)
+    runtime.update(_object(document.get("runtime", {}), runtime, "runtime"))
+    runtime.update(_object(runtime_overrides or {}, runtime, "runtime overrides"))
+    validate_runtime(runtime)
+    network_defaults, learner_defaults = defaults(task)
+    resolved = {"task": task, "runtime": runtime}
+    for section, base in (("networks", network_defaults), ("learners", learner_defaults)):
+        supplied = _object(document.get(section, {}), base, section)
+        resolved[section] = {}
+        for agent, default in base.items():
+            label = f"{section}.{agent}"
+            values = asdict(default)
+            if checkpoint_configuration is not None:
+                values = dict(checkpoint_configuration[section][agent])
+            overrides = dict(_object(supplied.get(agent, {}), (f.name for f in fields(default)), label))
+            for key in ("hidden_sizes", "critic_hidden_sizes"):
+                if key in overrides and overrides[key] is not None:
+                    if not isinstance(overrides[key], (list, tuple)):
+                        raise ValueError(f"{label}.{key} must be an array")
+                    overrides[key] = tuple(overrides[key])
+            if checkpoint_configuration is not None:
+                for key, value in overrides.items():
+                    if value != values[key]:
+                        raise ValueError(f"Checkpoint conflict: {label}.{key}")
+            values.update(overrides)
+            try:
+                config = type(default)(**values)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"Invalid {label}: {error}") from error
+            if section == "networks":
+                for key in ("observation_dim", "action_dim", "critic_observation_dim"):
+                    if getattr(config, key) != getattr(default, key):
+                        raise ValueError(f"{label}.{key} is fixed by the native task")
+            elif config.bootstrap_truncations:
+                raise ValueError("Native timeout bootstrapping requires unavailable final pre-reset inputs")
+            resolved[section][agent] = asdict(config)
+    if len({c["horizon"] for c in resolved["learners"].values()}) != 1:
+        raise ValueError("MARL agents must share one rollout horizon")
+    count = runtime["num_envs"] or 4096
+    for agent, config in resolved["learners"].items():
+        samples = config["horizon"] * count
+        if samples % config["mini_batches"]:
+            raise ValueError(f"learners.{agent}.mini_batches must divide the rollout sample count ({samples})")
+    return resolved

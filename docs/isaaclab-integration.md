@@ -108,11 +108,10 @@ Preserved task behavior needs review before research results are interpreted:
 - Synchronous optional telemetry can limit throughput. Legacy CSV columns may
   differ in length and are padded with blanks;
   this does not establish sample alignment. I/O errors warn rather than stop training.
-- The native CLI requires the prepared simulator environment even for help;
-  supply `--task SARL --help` or `--task MARL --help`. Bare `--help` encounters the
-  official helper's preliminary argument parse before task validation completes.
-  This parse also reads process arguments before `main(argv=...)` can use the
-  supplied list.
+- The native CLI still requires the prepared simulator environment for help.
+  The training infrastructure now isolates the official helper's preliminary
+  argument probe, allowing bare `--help` and programmatic `main(argv=...)` without
+  changing Isaac Lab sources.
 
 CPU tests cover source preservation, quaternion math, registration, tensor
 ownership/shapes, state ordering, individual rewards/boundaries, and launcher

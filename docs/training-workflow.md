@@ -5,6 +5,148 @@ persistent collectors, bounded training, checkpoint/resume, and evaluation. The
 CPU fixtures under `dev/` verify software behavior; they implement no UAV physics.
 Core modules import neither Gymnasium nor Isaac Lab/Sim.
 
+## Experiment configuration
+
+The native launcher accepts `--config experiment.json`. Fresh-run precedence is
+existing defaults, then JSON, then **explicit** CLI runtime options (including
+options equal to their defaults). `--task SARL|MARL` remains required. JSON has
+four optional top-level fields: `task` (must match CLI), `runtime`, `networks`, and
+`learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
+values, and incompatible task configurations are rejected before AppLauncher
+starts the simulator. Relative config, output, and checkpoint paths use the
+working directory, not the JSON file's directory.
+
+`networks` and `learners` are keyed by `policy` for SARL or `Translation` / `Yaw`
+for MARL. Each nested object overrides fields from the existing
+[`NetworkConfig`](../uav_control/networks.py), [`PPOConfig`](../uav_control/ppo.py),
+or [`MAPPOConfig`](../uav_control/mappo.py). Omitted agents/fields keep their
+defaults. Widths use JSON arrays. Network options include `hidden_sizes`,
+`critic_hidden_sizes`, `shared`, `activation`, `initial_log_std`,
+`trainable_log_std`, `min_log_std`, and `max_log_std`. Every existing learner
+dataclass field is supported, subject to native constraints. Native dimensions
+are fixed; MARL requires separate actor/critic trunks and equal agent horizons.
+Native `bootstrap_truncations` must remain false.
+
+For example, save this as `experiment.json` for independent MARL architectures
+and learner settings:
+
+```json
+{
+  "task": "MARL",
+  "runtime": {
+    "num_envs": 64, "updates": 10, "seed": 0, "device": "cuda:0",
+    "headless": true, "checkpoint_interval": 5, "tensorboard": true
+  },
+  "networks": {
+    "Translation": {"hidden_sizes": [64, 32], "critic_hidden_sizes": [64, 64], "activation": "elu"},
+    "Yaw": {"hidden_sizes": [32], "critic_hidden_sizes": [32, 32], "initial_log_std": -0.5}
+  },
+  "learners": {
+    "Translation": {"learning_rate": 0.0002, "learning_epochs": 4},
+    "Yaw": {"learning_rate": 0.0003, "entropy_coefficient": 0.001}
+  }
+}
+```
+
+Use `python train_agent.py --task MARL --config experiment.json`. A SARL example
+is `{"networks":{"policy":{"hidden_sizes":[128,64],"activation":"tanh"}},
+"learners":{"policy":{"learning_rate":0.0003,"learning_epochs":4}}}` with
+`--task SARL`. Custom critic widths for SARL also require `"shared": false`.
+These examples change supported settings, not the project defaults.
+
+| Runtime JSON field | Default | CLI override |
+| --- | --- | --- |
+| `num_envs` | `null` (task default 4096) | `--num_envs` |
+| `updates`, `seed` | `10`, `0` | `--updates`, `--seed` |
+| `device` | `"cuda:0"` | `--device` |
+| `headless` | `false` | `--headless`, `--no-headless` |
+| `rendering_mode` | `null` (Isaac Lab/Kit default) | `--rendering_mode` (`balanced`, `quality`, `performance`) |
+| `output_dir`, `managed_outputs` | `"outputs"`, `true` | `--output-dir`, `--[no-]managed-outputs` |
+| `checkpoint_interval` | `100` completed updates | `--checkpoint-interval` (`0` disables periodic saves) |
+| `tensorboard` | `false` | `--[no-]tensorboard` |
+| `eval_steps` | `1000` | `--eval-steps` |
+
+Other AppLauncher options remain CLI-only. Isaac Lab still resolves its own
+environment variables and launch options; metadata records the effective
+headless/device settings. Mode, source checkpoint, explicit checkpoint export,
+and legacy telemetry retain their existing CLI options.
+
+On resume/evaluation, checkpoint network and learner configurations are
+authoritative. Only explicitly supplied JSON learning fields are compared;
+matching values are accepted and conflicts rejected. Runtime overrides such as
+device, environment count, additional updates, and output directory are allowed.
+Saved `config.json` can be reused, with explicit CLI runtime overrides.
+
+## Managed artifacts and metrics
+
+Every managed training, resume, or evaluation invocation creates a fresh
+`outputs/SARL|MARL/<task>-<UTC timestamp>-seed<N>-<UUID suffix>/` directory:
+
+```text
+config.json            # resolved runtime/network/learner fields
+metadata.json          # Git revision/dirty flag, versions, device/GPU, task source hashes
+status.json            # running -> completed, interrupted, or failed
+training.log           # project update/status JSON; no simulator stdout/stderr capture
+metrics.jsonl          # one record per completed training update
+tensorboard/           # event files when enabled
+checkpoints/           # update_000100.pt, final.pt, latest.json
+evaluation/results.json
+```
+
+Metadata also records physics timestep, decimation, environment count, seed,
+rendering settings, mode, and parent checkpoint. Task Python source SHA-256 hashes
+identify current semantics alongside Git provenance; they are evidence, not a
+proof of behavioral compatibility across future task revisions. Existing
+version-1 checkpoints contain no task-source identity. Review their originating
+task before reuse; matching dimensions alone do not establish compatibility.
+
+Terminal update JSON is retained, with a new `timing` object. JSONL includes the
+same progress, per-agent optimization diagnostics, and completed-episode counts,
+raw-return means and length means. No episode means are fabricated when none
+complete. MARL system transitions are counted once per physical system step;
+episode counts remain per agent and are never summed into a physical total.
+
+`timing.update_seconds` measures one `Trainer.run(1)` collection-plus-optimization
+call, including its summaries and the first collection's reset. CUDA is
+synchronized at update boundaries only. `transitions_per_second` is that update's
+system-transition increment divided by this duration. Simulator/application
+startup, logging, and checkpoint I/O are excluded. This is neither full-process
+throughput nor the GPU-allocation-based throughput reported for Milestone 8A.
+
+TensorBoard consumes exactly these summaries with cumulative system transitions
+as global step. Tags include `progress/system_transitions`,
+`episode/policy/return_mean` (or `Translation` / `Yaw`),
+`optimizer/<agent>/policy_loss`, and `timing/transitions_per_second`. Writers flush
+each update and close on exit. Missing TensorBoard is an error only when requested.
+`entropy_loss` retains its existing name. `policy_entropy` separately reports
+Gaussian entropy in nats, summed over action dimensions and averaged over samples,
+minibatches, and epochs using each pre-optimizer-step distribution. It is reported
+even when the entropy-loss coefficient is zero. This diagnostic adds no host
+synchronization or learning-state mutation. Reward-component and termination-reason
+metrics are deferred.
+
+Managed checkpoints use the existing atomic version-1 writer at global update
+multiples, plus `final.pt` after successful completion (including zero requested
+updates). `latest.json` names a checkpoint relative to `checkpoints/` and records
+its global update count; its atomic replacement happens only after serialization
+succeeds. If pointer replacement fails, the previous pointer remains valid and
+the newly written checkpoint remains usable by its path. All checkpoints are
+retained. Resume uses a new directory and retains cumulative progress counters.
+
+Exceptions or interrupts close resources and mark status without saving partial
+collection/optimizer state. The latest successful periodic checkpoint survives;
+work since it is lost. A forced process kill cannot run cleanup and may leave
+status `running`. Preflight, model/task configuration, and AppLauncher startup
+failures occur before a managed run is opened. Status covers the managed
+environment/workflow lifecycle. `--no-managed-outputs` disables all managed
+artifacts but keeps terminal JSON and `--checkpoint-out` exports.
+
+Evaluation writes `evaluation/results.json` with frozen deterministic results,
+resolved configuration, source checkpoint, seed, and requested step count. It
+uses a new run directory, never appends into the training run, and creates no
+checkpoint. See the [README](../README.md#native-training-and-evaluation) for
+training, periodic saving, resume, TensorBoard, and evaluation commands.
+
 ## Environment and collector contract
 
 `environments.py` defines `VectorEnvironment` and `MultiAgentEnvironment` protocols.
@@ -130,8 +272,8 @@ verified for CPU mocks at successful update boundaries, with no pending rollout
 or batch. There is no mid-update recovery or automatic rollback after failures.
 Native Isaac Lab checkpoints omit interaction snapshots and resume into a fresh
 environment. Cross-device loading is explicit; exact cross-device continuation is
-rejected. CUDA resume requires matching CUDA RNG state/device count and remains
-untested.
+rejected. CUDA resume requires matching CUDA RNG state/device count; synthetic
+and user-reported native checks are recorded in the integration documentation.
 
 ## Development mocks and commands
 
@@ -160,6 +302,10 @@ analytic timeout values, normalization, successive updates, checkpoint round
 trips/rejection, exact resume, frozen deterministic evaluation, and both CLI
 workflows. Resume checks compare actual model parameters, Adam moments/LRs,
 normalizers, counters, episode meters, subsequent observations, reports, and RNGs.
-See [Isaac Lab integration](isaaclab-integration.md) for source-inspected native
-contracts and stand-in verification. Native execution, CUDA, Ubuntu, and UAV
-research performance remain unvalidated.
+Infrastructure regressions additionally cover configuration/precedence,
+checkpoint conflicts and failure recovery, sink cleanup, JSONL/TensorBoard
+agreement, and exact CPU learning-state/RNG equality with sinks enabled/disabled.
+Run the full suite with the prepared target interpreter before native review.
+See [Isaac Lab integration](isaaclab-integration.md) for the separate CPU,
+synthetic CUDA, and native Milestone 8A evidence. The new infrastructure awaits
+bounded native integration; Ubuntu and UAV research conclusions remain unvalidated.

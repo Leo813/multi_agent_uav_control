@@ -4,11 +4,11 @@ Independent PyTorch PPO and MAPPO for one quadcopter under wind disturbances.
 Isaac Lab supplies physics and GPU-parallel simulation; the project supplies
 the original UAV tasks, tensor adapters, learning algorithms, and training workflow.
 
-The compatibility audit passed all 224 CPU tests. On synthetic CUDA inputs,
-PPO and MAPPO each completed an update, saved and loaded a checkpoint, resumed
-training, and ran deterministic evaluation. Native UAV simulation, Crazyflie
-loading, GUI playback, Ubuntu support, and research performance still need
-validation. See the [integration limitations](docs/isaaclab-integration.md#limitations-and-validation).
+Milestone 8A includes native SARL/MARL training, checkpoint loading/resume, GUI
+playback, and an 80-update performance comparison. The subsequent training
+infrastructure is regression-tested with mocks and still needs bounded native
+integration checks. Ubuntu and research conclusions remain unvalidated. See the
+[integration results and limitations](docs/isaaclab-integration.md#limitations-and-validation).
 
 ## Architecture
 
@@ -64,7 +64,8 @@ The standalone learner requires `torch==2.7.0`, which accepts
 the tested CUDA build. Native tasks use the simulator, NumPy, and Gymnasium
 from the prepared environment. `--no-deps` skips dependency installation and
 repair. `--no-build-isolation` uses the existing build tools. The audit
-verified editable metadata and built archives. Actual installation is pending.
+verified editable metadata and built archives. Preserve the prepared environment
+when installing; do not replace its PyTorch/CUDA build.
 
 For a binary Isaac Lab setup, invoke its Python through the external checkout:
 `C:\path\to\IsaacLab\isaaclab.bat -p train_agent.py ...` on Windows, or
@@ -74,11 +75,11 @@ environment, the `python` commands below are sufficient.
 
 ## Native training and evaluation
 
-These are **target commands, not runtime-verified simulator runs**:
+Default learners, with bounded environment/update counts:
 
 ```console
-python train_agent.py --task SARL --headless --num_envs 64 --updates 10 --checkpoint-out outputs/sarl.pt
-python train_agent.py --task MARL --headless --num_envs 64 --updates 10 --checkpoint-out outputs/marl.pt
+python train_agent.py --task SARL --headless --num_envs 64 --updates 10 --checkpoint-interval 5 --checkpoint-out outputs/sarl.pt
+python train_agent.py --task MARL --headless --num_envs 64 --updates 10 --checkpoint-interval 5 --checkpoint-out outputs/marl.pt
 python train_agent.py --task MARL --headless --num_envs 64 --updates 10 --checkpoint outputs/marl.pt --checkpoint-out outputs/marl-resumed.pt
 python train_agent.py --task MARL --mode evaluate --checkpoint outputs/marl.pt --num_envs 64 --eval-steps 1000 --headless
 ```
@@ -87,11 +88,37 @@ python train_agent.py --task MARL --mode evaluate --checkpoint outputs/marl.pt -
 `--updates` counts additional complete updates. `--seed` defaults to 0.
 Omitting `--num_envs` preserves the original task's 4096 environments.
 Official AppLauncher options, including `--device cuda:0`, are also available.
+Bare `--help` works in the prepared environment. Use `--config experiment.json`
+for custom networks and learner hyperparameters; see the
+[JSON examples and schema](docs/training-workflow.md#experiment-configuration).
+
+Managed outputs are enabled by default under `outputs/<task>/<unique-run-id>/`:
+resolved configuration, source/version metadata, status, project logs, JSONL
+metrics, periodic/final checkpoints, and evaluation results. Every resume or
+evaluation creates a new directory. `--output-dir` changes the root;
+`--no-managed-outputs` disables these artifacts and automatic checkpoints while
+preserving terminal JSON and explicit `--checkpoint-out`. `--checkpoint-interval 0`
+disables periodic saves but retains the managed final checkpoint.
+
+TensorBoard is optional and uses the same update summaries as JSONL:
+
+```console
+python train_agent.py --task MARL --config experiment.json --headless --updates 10 --tensorboard
+tensorboard --logdir outputs
+```
+
+The target environment already has TensorBoard 2.20.0. The project declares a
+`tensorboard` optional dependency; no dependency installation is needed there.
+`--no-tensorboard` overrides JSON enablement. Without a requested TensorBoard sink,
+training works without that dependency.
 
 After installation, use `uav-train` with the same arguments from any directory.
 It invokes the same implementation as `train_agent.py`; task imports and
 registration occur after AppLauncher initializes Isaac Sim. Relative checkpoint
 paths resolve from the current directory. Use trusted project checkpoints.
+Managed checkpoints can also be passed directly to `--checkpoint`, for example
+`outputs/MARL/<run-id>/checkpoints/update_000005.pt` or `final.pt`. Evaluation
+commands save frozen deterministic results under the new run's `evaluation/`.
 
 Resume restores learner state, counters, and RNGs into a fresh native environment;
 it does not restore simulator trajectories. CUDA resume requires saved CUDA RNG

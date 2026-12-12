@@ -105,6 +105,7 @@ class UpdateDiagnostics:
     approx_kl: float
     clip_fraction: float
     grad_norm: float  # Mean norm BEFORE clipping.
+    policy_entropy: float  # Mean pre-step Gaussian entropy in nats, summed over action dimensions.
     learning_rate: float  # Rate for the next epoch/update.
     optimizer_steps: int
     samples: int
@@ -251,7 +252,7 @@ def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: P
     """One shared update implementation; caller owns lifecycle and statistics."""
     device = batch.observations.device
     size = batch.advantages.numel()
-    totals = torch.zeros(7, device=device, dtype=torch.float64)
+    totals = torch.zeros(8, device=device, dtype=torch.float64)
     steps = 0
     for _ in range(c.learning_epochs):
         epoch_kl = torch.zeros((), device=device, dtype=torch.float64)
@@ -272,7 +273,8 @@ def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: P
             optimizer.step()
             with torch.no_grad():
                 totals += torch.stack((losses.total, losses.policy, losses.value, losses.entropy_loss,
-                                       losses.approx_kl, losses.clip_fraction, grad_norm)).detach()
+                                       losses.approx_kl, losses.clip_fraction, grad_norm,
+                                       current.entropy.mean())).detach()
                 epoch_kl += losses.approx_kl
             steps += 1
         if c.adaptive_lr:

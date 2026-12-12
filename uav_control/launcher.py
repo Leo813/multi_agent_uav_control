@@ -4,11 +4,22 @@ import argparse
 import importlib
 import json
 from pathlib import Path
+import sys
+from time import perf_counter
+
+
+class ExperimentParser(argparse.ArgumentParser):
+    def parse_args(self, args=None, namespace=None):
+        tokens = list(sys.argv[1:] if args is None else args)
+        result = super().parse_args(tokens, namespace)
+        result._explicit = {self._option_string_actions[t.split("=", 1)[0]].dest
+                            for t in tokens if t.split("=", 1)[0] in self._option_string_actions}
+        return result
 
 
 def build_parser(app_launcher):
-    parser = argparse.ArgumentParser(description="Independent UAV PPO/MAPPO with Isaac Lab 2.2.1")
-    parser.add_argument("--task", choices=("SARL", "MARL"), required=True)
+    parser = ExperimentParser(description="Independent UAV PPO/MAPPO with Isaac Lab 2.2.1", allow_abbrev=False)
+    parser.add_argument("--task", choices=("SARL", "MARL"))
     parser.add_argument("--mode", choices=("train", "evaluate"), default="train")
     parser.add_argument("--num_envs", type=int, default=None, help="Override original task environment count")
     parser.add_argument("--updates", type=int, default=10, help="Additional complete learner updates")
@@ -17,11 +28,26 @@ def build_parser(app_launcher):
     parser.add_argument("--checkpoint-out", type=Path)
     parser.add_argument("--eval-steps", type=int, default=1000)
     parser.add_argument("--legacy-telemetry-dir", type=Path, help="Opt in to synchronous legacy CSV output")
-    app_launcher.add_app_launcher_args(parser)
+    parser.add_argument("--config", type=Path, help="JSON experiment configuration")
+    parser.add_argument("--output-dir", default="outputs")
+    parser.add_argument("--managed-outputs", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--checkpoint-interval", type=int, default=100, help="Global updates; 0 disables periodic saves")
+    parser.add_argument("--tensorboard", action=argparse.BooleanOptionalAction, default=False)
+    # Isaac Lab's argument helper parses the process argv while registering its
+    # options. Isolate that probe from caller arguments (including bare --help).
+    original_argv = sys.argv
+    try:
+        sys.argv = [original_argv[0]]
+        app_launcher.add_app_launcher_args(parser)
+    finally:
+        sys.argv = original_argv
+    parser.add_argument("--no-headless", dest="headless", action="store_false", default=argparse.SUPPRESS)
     return parser
 
 
 def _validate_args(parser, args):
+    if args.task is None:
+        parser.error("--task is required")
     if args.num_envs is not None and args.num_envs <= 0:
         parser.error("--num_envs must be positive")
     if args.updates < 0 or args.eval_steps <= 0 or not 0 <= args.seed < 2**32:
@@ -32,18 +58,20 @@ def _validate_args(parser, args):
         parser.error("--checkpoint-out is only supported for training")
 
 
-def make_learner(task, device):
+def make_learner(task, device, experiment=None):
     """Use existing research defaults; move models before constructing optimizers."""
-    from .mappo import MAPPOLearner
+    from .mappo import MAPPOConfig, MAPPOLearner
     from .networks import ActorCritic, NetworkConfig
-    from .ppo import PPOLearner
+    from .ppo import PPOConfig, PPOLearner
+    from .experiment import resolve
+
+    experiment = experiment or resolve(task)
+    models = {a: ActorCritic(NetworkConfig(**c)).to(device) for a, c in experiment["networks"].items()}
 
     if task == "SARL":
-        return PPOLearner(ActorCritic(NetworkConfig()).to(device))
+        return PPOLearner(models["policy"], PPOConfig(**experiment["learners"]["policy"]))
     if task == "MARL":
-        return MAPPOLearner({a: ActorCritic(NetworkConfig(obs, act, (32, 32), shared=False,
-                               critic_observation_dim=30)).to(device)
-                             for a, obs, act in (("Translation", 21, 4), ("Yaw", 9, 1))})
+        return MAPPOLearner(models, {a: MAPPOConfig(**c) for a, c in experiment["learners"].items()})
     raise ValueError(f"Unknown task: {task}")
 
 
@@ -70,15 +98,79 @@ def validate_learner(task, learner):
         raise ValueError("Native UAV tasks require float32 learner tensors")
 
 
+def prepare_experiment(args, loaded=None):
+    from .checkpoints import configuration
+    from .experiment import RUNTIME_DEFAULTS, read_config, resolve
+
+    document = read_config(args.config)
+    # Parser defaults are fallback values only, never overrides of JSON fields.
+    explicit = getattr(args, "_explicit", set())
+    overrides = {k: getattr(args, k) for k in RUNTIME_DEFAULTS
+                 if hasattr(args, k) and (k in explicit or k not in document.get("runtime", {}))}
+    if loaded is not None:
+        validate_learner(args.task, loaded.learner)
+    experiment = resolve(args.task, document, overrides,
+                         configuration(loaded.learner) if loaded else None)
+    for key, value in experiment["runtime"].items():
+        setattr(args, key, value)
+    if "device" in document.get("runtime", {}):
+        args.device_explicit = True  # Honor JSON device selection with AppLauncher XR too.
+    return experiment
+
+
+def train_updates(trainer, args, outputs):
+    """Measure complete collection + optimization; sinks/saves are outside timing."""
+    from dataclasses import asdict
+    from .checkpoints import save_checkpoint
+    import torch
+
+    outputs.progress = asdict(trainer.progress)
+    for _ in range(args.updates):
+        before = trainer.progress.transitions
+        if trainer.learner.device.type == "cuda":
+            torch.cuda.synchronize(trainer.learner.device)
+        start = perf_counter()
+        record = trainer.run(1)[0]
+        if trainer.learner.device.type == "cuda":
+            torch.cuda.synchronize(trainer.learner.device)
+        duration = perf_counter() - start
+        record["timing"] = {"update_seconds": duration,
+                            "transitions_per_second": (trainer.progress.transitions - before) / duration}
+        print(json.dumps(record, allow_nan=False))
+        outputs.record(record)
+        outputs.checkpoint(trainer)
+    if args.checkpoint_out is not None:
+        save_checkpoint(args.checkpoint_out, trainer, include_environment=False)
+    outputs.checkpoint(trainer, final=True)
+
+
 def _run(args):
     # Called only after AppLauncher has initialized Isaac Sim.
     import gymnasium as gym
-    from .checkpoints import load_checkpoint, resume_training, save_checkpoint
+    from .checkpoints import load_checkpoint, resume_training
     from .evaluation import evaluate
     from .isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapter
     from .tasks import TASKS, register_tasks
     from .training import Trainer, seed_everything
+    from .run_outputs import RunOutputs, run_metadata
 
+    # Direct callers get the same preflight validation as main(). After native
+    # startup, preserve AppLauncher's effective device/headless settings rather
+    # than reapplying JSON requests over its environment-variable resolution.
+    if hasattr(args, "_experiment"):
+        from .checkpoints import configuration
+        from .experiment import RUNTIME_DEFAULTS, resolve
+        loaded = load_checkpoint(args.checkpoint, device=args.device) if args.checkpoint else None
+        if loaded:
+            validate_learner(args.task, loaded.learner)
+        experiment = resolve(args.task, args._experiment,
+                             {k: getattr(args, k) for k in RUNTIME_DEFAULTS},
+                             configuration(loaded.learner) if loaded else None)
+    else:
+        loaded = load_checkpoint(args.checkpoint, device="cpu") if args.checkpoint else None
+        experiment = prepare_experiment(args, loaded)
+        if loaded and args.device != "cpu":
+            loaded = load_checkpoint(args.checkpoint, device=args.device)
     seed_everything(args.seed)
     register_tasks()
     spec = TASKS[args.task]
@@ -90,27 +182,28 @@ def _run(args):
     cfg.seed = args.seed
     cfg.legacy_telemetry_dir = (str(args.legacy_telemetry_dir.expanduser().resolve())
                                 if args.legacy_telemetry_dir is not None else None)
-    loaded = load_checkpoint(args.checkpoint, device=args.device) if args.checkpoint else None
-    learner = loaded.learner if loaded else make_learner(args.task, args.device)
+    learner = loaded.learner if loaded else make_learner(args.task, args.device, experiment)
     validate_learner(args.task, learner)
-    native = gym.make(spec.id, cfg=cfg).unwrapped
-    adapter = None
-    try:
-        adapter = (IsaacLabSARLAdapter if args.task == "SARL" else IsaacLabMARLAdapter)(native)
-        if args.mode == "evaluate":
-            print(json.dumps(evaluate(learner, adapter, max_steps=args.eval_steps)))
-        else:
-            trainer = resume_training(loaded, adapter, exact=False) if loaded else Trainer(learner, adapter)
-            with trainer:
-                for _ in range(args.updates):
-                    print(json.dumps(trainer.run(1)[0]))
-                if args.checkpoint_out is not None:
-                    save_checkpoint(args.checkpoint_out, trainer, include_environment=False)
-    finally:
-        if adapter is not None:
-            adapter.close()
-        else:
-            native.close()
+    experiment["runtime"]["num_envs"] = getattr(cfg.scene, "num_envs", args.num_envs)
+    metadata_record = run_metadata(args, cfg, learner) if args.managed_outputs else {}
+    with RunOutputs(experiment, metadata_record) as outputs:
+        native = gym.make(spec.id, cfg=cfg).unwrapped
+        adapter = None
+        try:
+            adapter = (IsaacLabSARLAdapter if args.task == "SARL" else IsaacLabMARLAdapter)(native)
+            if args.mode == "evaluate":
+                result = evaluate(learner, adapter, max_steps=args.eval_steps)
+                print(json.dumps(result, allow_nan=False))
+                outputs.evaluation(result)
+            else:
+                trainer = resume_training(loaded, adapter, exact=False) if loaded else Trainer(learner, adapter)
+                with trainer:
+                    train_updates(trainer, args, outputs)
+        finally:
+            if adapter is not None:
+                adapter.close()
+            else:
+                native.close()
 
 
 def main(argv=None):
@@ -121,6 +214,18 @@ def main(argv=None):
                          "the CPU test .venv cannot launch the simulator.") from error
     parser = build_parser(AppLauncher)
     args = parser.parse_args(argv)
+    if args.task is None:
+        parser.error("--task is required")
+    try:
+        from .checkpoints import load_checkpoint
+        loaded = load_checkpoint(args.checkpoint, device="cpu") if args.checkpoint else None
+        args._experiment = prepare_experiment(args, loaded)
+        del loaded
+        if args.tensorboard:
+            from .run_outputs import tensorboard_writer
+            tensorboard_writer()
+    except (ValueError, TypeError, OSError) as error:
+        parser.error(str(error))
     _validate_args(parser, args)
     application = AppLauncher(args).app
     try:
