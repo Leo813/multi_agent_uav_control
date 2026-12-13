@@ -65,8 +65,35 @@ def strip_diagnostic_calls(cls):
                     break
 
 
+def restore_phase4c(source):
+    """Reverse just the removed fixed-scenario draws and per-task wind means."""
+    multi = "class QuadcopterEnvMARL(" in source
+
+    def restore(current, previous):
+        nonlocal source
+        assert source.count(current) == 1, current
+        source = source.replace(current, previous)
+
+    anchor = "        self.external_forces = torch.zeros(self.num_envs, 3, device=self.device)"
+    restore(anchor, anchor + "\n        self.gauss_wind_seed = torch.zeros(self.num_envs, 3, device=self.device)")
+    restore("        # Still air leaves velocity-dependent body drag active.",
+            """        self.wind_vel[:, 0] = torch.normal(self.gauss_wind_seed[:, 0], 0.01)
+        self.wind_vel[:, 1] = torch.normal(self.gauss_wind_seed[:, 1], 0.01)"""
+            + ("" if multi else "\n        self.wind_vel[:, 2] = 0.0"))
+    restore("        # Reset robot state\n        joint_pos =",
+            """        # Preserve the historical discarded goal draws and their RNG order.
+        torch.empty_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
+        torch.empty_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
+        joint_pos =""")
+    x, y = (0.0, 0.0) if multi else (-1.0, 1.0)
+    restore("        # Reset only the selected rows in still air.",
+            f"""        self.gauss_wind_seed[env_ids, 0] = {x}
+        self.gauss_wind_seed[env_ids, 1] = {y}""")
+    return source
+
+
 def class_fingerprints(source):
-    source = restore_phase3(restore_phase4a(restore_phase4b(source)))
+    source = restore_phase3(restore_phase4a(restore_phase4b(restore_phase4c(source))))
     tree = WithoutTelemetry().visit(ast.parse(source, feature_version=(3, 10)))
     # Normalize only the guarded calls and the exact vectorized statement
     # before checking unchanged upstream fingerprints. All surrounding code,
@@ -108,6 +135,9 @@ def test_preserved_task_classes_and_configuration(task):
     ("self.d = 0.05", "self.d = 0.06"),
     ("self.Forces.copy_(fM", "self.Forces.zero_()\n        self.Forces.copy_(fM"),
     ("self.c_tf = 0.006", "self.c_tf = 0.005"),
+    ("self.w_coefficient = 0.01", "self.w_coefficient = 0.0"),
+    ("normal_(0.0, 0.003)", "normal_(0.0, 0.0)"),
+    ("wind_vec_b = quat_apply_inverse", "self.wind_vel.fill_(1.)\n        wind_vec_b = quat_apply_inverse"),
 ])
 def test_motor_vectorization_exception_keeps_other_source_protections(task, before, after):
     source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
@@ -137,6 +167,14 @@ def test_phase4_rejects_changes_to_exact_exceptions(task, before, after):
 
 def test_phase4_shared_episode_code_is_pinned():
     source = (TASK_DIR / "_episode.py").read_text(encoding="utf-8")
+    baseline = """    # Fixed goal one metre along local +x, at the launch altitude.
+    task._desired_pos_w[ids] = root[:, :3]
+    task._desired_pos_w[ids, 0] += 1.0"""
+    assert source.count(baseline) == 1
+    source = source.replace(baseline, """    goal = origins.clone()
+    goal[:, :2] -= 2.5
+    goal[:, 2] += 1.5
+    task._desired_pos_w[ids] = goal""")
     original = source.replace("task.actuators.first", "task.f_check != 0").replace(
         "The actuator mask", "The native motor guard").replace(
         "Establish the smoothing reference before the first allocation is applied.",

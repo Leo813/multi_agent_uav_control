@@ -144,7 +144,7 @@ Every managed training, resume, or evaluation invocation creates a fresh
 `outputs/SARL|MARL/<task>-<UTC timestamp>-seed<N>-<UUID suffix>/` directory:
 
 ```text
-config.json            # resolved runtime/network/learner fields
+config.json            # resolved runtime, control, goal, rewards, networks and learners
 metadata.json          # Git revision/dirty flag, versions, device/GPU, task source hashes
 status.json            # running -> completed, interrupted, or failed
 training.log           # project update/status JSON; no simulator stdout/stderr capture
@@ -161,7 +161,7 @@ proof of behavioral compatibility across future task revisions. Existing
 version-1 checkpoints contain no task-source identity. Review their originating
 task before reuse; matching dimensions alone do not establish compatibility.
 
-Terminal update JSON is retained, with a new `timing` object. JSONL includes the
+Terminal update JSON includes a `timing` object. JSONL includes the
 same progress, per-agent optimization diagnostics, and completed-episode counts,
 raw-return means and length means. No episode means are fabricated when none
 complete. MARL system transitions are counted once per physical system step;
@@ -171,8 +171,10 @@ episode counts remain per agent and are never summed into a physical total.
 call, including its summaries and the first collection's reset. CUDA is
 synchronized at update boundaries only. `transitions_per_second` is that update's
 system-transition increment divided by this duration. Simulator/application
-startup, logging, and checkpoint I/O are excluded. This is neither full-process
-throughput nor the GPU-allocation-based throughput reported for Milestone 8A.
+startup, logging, and checkpoint I/O are excluded. For several updates divide
+total transitions by the sum of update durations. For completed returns weight
+each mean by its completion count. The [common baseline](isaaclab-integration.md#common-baseline-and-resets)
+fixes start, goal and wind across tasks.
 
 TensorBoard consumes exactly these summaries with cumulative system transitions
 as global step. Tags include `progress/system_transitions`,
@@ -207,16 +209,37 @@ environment/workflow lifecycle. `--no-managed-outputs` disables all managed
 artifacts but keeps terminal JSON and `--checkpoint-out` exports.
 
 Require a successful exit, `completed` status, expected counters, readable
-artifacts and matching log evidence for managed native acceptance. A failed USD
-load previously produced exit code zero with a failed status. On Windows an
-abrupt Ctrl+Break termination left status at `running` even though the last
-periodic checkpoint remained valid. Verify that checkpoint before resuming.
+artifacts and matching log evidence for managed native acceptance. Kit may
+exit with code zero after a failed asset load. After an abrupt interruption,
+verify the last complete checkpoint before resuming.
 
 Evaluation writes `evaluation/results.json` with frozen deterministic results,
 resolved configuration, source checkpoint, seed, and requested step count. It
 uses a new run directory, never appends into the training run, and creates no
 checkpoint. See the [README](../README.md#native-training-and-evaluation) for
 training, periodic saving, resume, TensorBoard, and evaluation commands.
+
+### Offline event visualization
+
+For a training run with both diagnostics and TensorBoard enabled, run this
+Python example from its managed run directory. It uses the event reader and
+Matplotlib's noninteractive backend. It requires no TensorBoard server.
+
+```python
+from pathlib import Path
+import matplotlib
+matplotlib.use("Agg")
+from matplotlib import pyplot as plt
+from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+events = EventAccumulator(str(Path("tensorboard")), size_guidance={"scalars": 0}).Reload()
+points = events.Scalars("physical/system_reward/mean")
+plt.plot([p.step for p in points], [p.value for p in points])
+plt.xlabel("System transitions")
+plt.ylabel("Mean system reward")
+plt.tight_layout()
+plt.savefig("system-reward.png")
+```
 
 ## Environment and collector contract
 
@@ -378,5 +401,5 @@ checkpoint conflicts and failure recovery, sink cleanup, JSONL/TensorBoard
 agreement, and exact CPU learning-state/RNG equality with sinks enabled/disabled.
 Run the full suite with the prepared target interpreter before native review.
 See [Isaac Lab integration](isaaclab-integration.md) for the separate CPU,
-synthetic CUDA, and native Milestone 8A evidence. Bounded native checks cover
+synthetic CUDA and native evidence. Bounded native checks cover
 managed runs on Windows. Ubuntu and UAV research conclusions remain unvalidated.

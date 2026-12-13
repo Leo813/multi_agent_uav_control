@@ -1,14 +1,10 @@
 # Multi-Agent UAV Control Project
 
-Independent PyTorch PPO and MAPPO for one quadcopter under wind disturbances.
-Isaac Lab supplies physics and GPU-parallel simulation; the project supplies
-the original UAV tasks, tensor adapters, learning algorithms, and training workflow.
-
-Milestone 8A includes native SARL/MARL training, checkpoint loading/resume, GUI
-playback, and an 80-update performance comparison. The subsequent training
-infrastructure has passed mock and bounded native checks on Windows.
-Ubuntu and research conclusions remain unvalidated. See the
-[integration results and limitations](docs/isaaclab-integration.md#limitations-and-validation).
+Train one quadcopter with independent PyTorch PPO or MAPPO in Isaac Lab's
+GPU-parallel simulator. Both tasks start at (0, 0, 1) m and target (1, 0, 1) m
+relative to each environment. The [common baseline](docs/isaaclab-integration.md#common-baseline-and-resets)
+uses still air with velocity-dependent drag and noisy force observations.
+Success requires 3 continuous seconds strictly inside a radius of 0.25 m.
 
 ## Architecture
 
@@ -89,7 +85,7 @@ python train_agent.py --task MARL --mode evaluate --checkpoint outputs/marl.pt -
 Omitting `--num_envs` preserves the original task's 4096 environments.
 Official AppLauncher options, including `--device cuda:0`, are also available.
 Bare `--help` works in the prepared environment. Use `--config experiment.json`
-for custom networks and learner hyperparameters; see the
+for custom networks, learner hyperparameters, physical limits, goals and rewards. See the
 [JSON examples and schema](docs/training-workflow.md#experiment-configuration).
 
 Managed outputs are enabled by default under `outputs/<task>/<unique-run-id>/`:
@@ -105,23 +101,27 @@ and reward components](docs/physical-diagnostics.md) during training or evaluati
 It defaults to off and works independently of TensorBoard and managed files.
 Episodes start at age zero. Fresh training can opt into staggered initial
 timeouts with `--randomize-initial-age`. Evaluation and resume always start at
-zero. Both tasks now apply [bounded rotor commands](docs/isaaclab-integration.md#phase-4b-controller-and-actuators)
-and terminate on infeasible requests. Success requires 3 seconds continuously
-within 0.25 m of the goal by default. See [goal and reward settings](docs/training-workflow.md#goal-and-reward-settings).
-Fresh native runs initialize Gaussian
-log standard deviation at −1. Review [control settings](docs/training-workflow.md#control-settings)
-before comparing runs or reusing older checkpoints.
+zero. Both tasks apply [bounded rotor commands](docs/isaaclab-integration.md#controller-and-actuators)
+and terminate on infeasible requests. Fresh native policies start with
+Gaussian log standard deviation −1. For equal-transition comparisons use
+`physical/system_reward/mean` and `physical/system_reward/episode_return_mean`.
+Summing MARL learner returns would count distance and progress twice.
+At 512 environments, 80 SARL updates or 120 MARL updates each collect 983,040
+system transitions with the default horizons.
+
 The optional TensorBoard writer uses the same training summaries as JSONL.
 
 ```console
-python train_agent.py --task MARL --config experiment.json --headless --updates 10 --tensorboard --physical-diagnostics
+python train_agent.py --task MARL --headless --num_envs 64 --updates 10 --tensorboard --physical-diagnostics
 ```
 
 The target's TensorBoard 2.20.0 event writer works. Its server imports
 `pkg_resources` from `tensorboard.default` for plugin discovery, but the installed
 setuptools 84.2.1 lacks that module. For viewing, use `tensorboard --logdir outputs`
 from the repository root in a separate compatible visualization environment
-with a working TensorBoard server. Leave the simulator environment intact.
+with a working TensorBoard server. The prepared target also supports
+[offline plotting from event files](docs/training-workflow.md#offline-event-visualization).
+Leave the simulator environment intact.
 `--no-tensorboard` overrides JSON enablement. Without a requested TensorBoard sink,
 training works without that dependency.
 
@@ -132,6 +132,14 @@ paths resolve from the current directory. Use trusted project checkpoints.
 Managed checkpoints can also be passed directly to `--checkpoint`, for example
 `outputs/MARL/<run-id>/checkpoints/update_000005.pt` or `final.pt`. Evaluation
 commands save frozen deterministic results under the new run's `evaluation/`.
+For resume and evaluation, pass the original run's `config.json` with
+`--config` to preserve task settings, and set the new runtime limits explicitly.
+To evaluate a managed run in PowerShell, replace the example path below.
+
+```powershell
+$run = "outputs/MARL/<run-id>"
+python train_agent.py --task MARL --mode evaluate --headless --config "$run/config.json" --checkpoint "$run/checkpoints/final.pt" --num_envs 16 --eval-steps 1000 --physical-diagnostics --no-tensorboard
+```
 
 Resume restores learner state, counters, and RNGs into a fresh native environment;
 it does not restore simulator trajectories. CUDA resume requires saved CUDA RNG

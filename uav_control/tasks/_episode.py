@@ -15,10 +15,9 @@ def place_scenario(task, ids, root):
     origins = task.scene.env_origins[ids]
     root[:, :3] = origins
     root[:, 2] += 1.0
-    goal = origins.clone()
-    goal[:, :2] -= 2.5
-    goal[:, 2] += 1.5
-    task._desired_pos_w[ids] = goal
+    # Fixed goal one metre along local +x, at the launch altitude.
+    task._desired_pos_w[ids] = root[:, :3]
+    task._desired_pos_w[ids, 0] += 1.0
 
 
 def clear_history(task, ids):

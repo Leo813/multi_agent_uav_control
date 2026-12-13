@@ -35,7 +35,6 @@ class Base(ScriptedTask):
         self.scene = SimpleNamespace(env_origins=torch.tensor([[2., -3., 0.], [-2., 3., 0.]]))
         self._robot_weight, self.w_coefficient, self.step_count = .28, .01, 0
         self.fM_to_forces = native_motor_math("MARL" if multi else "SARL", "cpu")[0].fM_to_forces
-        self.gauss_wind_seed = torch.zeros(2, 3)
         self._actions = torch.zeros(2, 4)
         self.bonus, self.check = torch.zeros(2), torch.zeros(2)
         self.max_episode_length_s = 2.
@@ -109,7 +108,7 @@ def test_spawn_current_orientation_partial_reset_and_timeout(multi):
     origins = task.scene.env_origins
     d = task.data
     assert torch.equal(d.root_link_pos_w - origins, torch.tensor([[0., 0., 1.]] * 2))
-    assert torch.equal(task._desired_pos_w - origins, torch.tensor([[-2.5, -2.5, 1.5]] * 2))
+    assert torch.equal(task._desired_pos_w - origins, torch.tensor([[1., 0., 1.]] * 2))
     assert task.episode_length_buf.tolist() == [0, 0]
     assert adapter.physical_diagnostics.drain() == {}
     task.episode_length_buf[0] = task.max_episode_length - 2
@@ -124,20 +123,20 @@ def test_spawn_current_orientation_partial_reset_and_timeout(multi):
     adapter.step(commands(multi))
     assert task.reset_buf.tolist() == [True, False]
     assert task.episode_length_buf.tolist() == [0, 2]
-    assert task._desired_pos_w[1, 0] == origins[1, 0] - 1.5
+    assert task._desired_pos_w[1, 0] == origins[1, 0] + 2.
     assert task.actuators.first.tolist() == [True, False]
     assert task._thrust[0].count_nonzero() == task.external_forces[0].count_nonzero() == 0
     assert task._thrust[1].count_nonzero() == 1
     obs = task.obs["Translation" if multi else "policy"]
     assert obs[0, :6].count_nonzero() == 0
-    torch.testing.assert_close(obs[0, 6:12], torch.tensor([0., 0., -1., -2.5, -2.5, .5]))
+    torch.testing.assert_close(obs[0, 6:12], torch.tensor([0., 0., -1., 1., 0., 0.]))
     if multi:
         torch.testing.assert_close(obs[0, 12:18], torch.tensor([1., 0., 0., 0., 1., 0.]))
         torch.testing.assert_close(obs[1, 12:18], torch.tensor([0., 1., 0., -1., 0., 0.]))
         torch.testing.assert_close(obs[:, -3:], task.obs["Yaw"][:, -3:])
     diag = adapter.physical_diagnostics.drain()
     assert diag["physical/completed_episodes"] == diag["physical/termination/timeout/count"] == 1
-    assert diag["physical/navigation/initial_distance_mean"] == pytest.approx(12.75**.5)
+    assert diag["physical/navigation/initial_distance_mean"] == 1.
 
 
 @pytest.mark.parametrize("multi", [False, True])
@@ -177,12 +176,10 @@ def test_first_and_second_command_references_and_partial_history(multi):
 
 
 @pytest.mark.parametrize("multi", [False, True])
-def test_initial_training_age_consumed_once_and_goal_rng_preserved(multi):
+def test_initial_training_age_consumed_once_and_no_goal_draws(multi):
     task, adapter = setup(multi, stagger=True)
     torch.manual_seed(13)
     expected = torch.randint_like(task.episode_length_buf, high=task.max_episode_length)
-    torch.empty(2, 2).uniform_(-5., 5.)
-    torch.empty(2).uniform_(.5, 1.5)
     torch.empty(2, 3).normal_(0., .003)
     rng = torch.get_rng_state()
     torch.manual_seed(13)
@@ -193,6 +190,30 @@ def test_initial_training_age_consumed_once_and_goal_rng_preserved(multi):
     assert task.episode_length_buf.tolist() == [0, expected[1].item()]
     adapter.reset()
     assert not task.episode_length_buf.any()
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_still_air_drag_force_noise_and_partial_reset(multi):
+    task, adapter = setup(multi)
+    adapter.reset()
+    assert not task.wind_vel.any()
+    data = task.data
+    torch.testing.assert_close(data.root_link_quat_w, torch.tensor([[1., 0., 0., 0.]] * 2))
+    assert not data.root_com_lin_vel_b.any() and not data.root_com_ang_vel_b.any()
+    data.root_com_lin_vel_b[:] = torch.tensor([2., -1., .5])
+    for seed in range(4):
+        torch.manual_seed(seed)
+        expected = torch.empty(2, 3).normal_(0., .003)
+        torch.manual_seed(seed)
+        obs, *_ = task.step(commands(multi))
+        assert not task.wind_vel.any()
+        torch.testing.assert_close(task.external_forces, -.01 * data.root_com_lin_vel_b)
+        for value in obs.values():
+            torch.testing.assert_close(value[:, -3:], task.external_forces + expected)
+    task._reset_idx(torch.tensor([0]))
+    assert not task.wind_vel.any() and not task.external_forces[0].any()
+    torch.testing.assert_close(task.external_forces[1], torch.tensor([-.02, .01, -.005]))
+    assert adapter.physical_diagnostics.drain()["physical/disturbance/wind_speed_mean"] == 0
 
 
 def test_age_option_is_only_effective_for_fresh_training():

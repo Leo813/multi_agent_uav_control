@@ -175,7 +175,6 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self.wind_vel = torch.zeros(self.num_envs, 3, device=self.device)
         self.w_coefficient = 0.01
         self.external_forces = torch.zeros(self.num_envs, 3, device=self.device)
-        self.gauss_wind_seed = torch.zeros(self.num_envs, 3, device=self.device)
 
         # last step position
         self.last_pos = torch.zeros(self.num_envs, 3, device=self.device)
@@ -337,15 +336,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
             # print(self._thrust[0, 0, 2])
             # print(self.last_thrust[0])
 
-        # wind vec generating                                                                                               ***
-        # gauss wind
-        # self.wind_vel[:, 0] += torch.zeros_like(self.wind_vel[:, 0]).normal_(0.0, 0.01)
-        # self.wind_vel[:, 1] += torch.zeros_like(self.wind_vel[:, 1]).normal_(0.0, 0.01)
-        self.wind_vel[:, 0] = torch.normal(self.gauss_wind_seed[:, 0], 0.01)
-        self.wind_vel[:, 1] = torch.normal(self.gauss_wind_seed[:, 1], 0.01)
-        # self.wind_vel[:, 2] = 0.0
-
-        # wind external forces
+        # Still air leaves velocity-dependent body drag active.
         wind_vec_b = quat_apply_inverse(self._robot.data.root_link_state_w[:, 3:7], self.wind_vel)
         self.external_forces = -1.0 * self.w_coefficient * (self._robot.data.root_com_lin_vel_b - wind_vec_b)
 
@@ -383,7 +374,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
                 # rotational matrix
                 rotation[:, :, 0],
                 rotation[:, :, 1],
-                # wind vel
+                # Noisy body-frame drag force
                 self.external_forces + noise,
             ],
             dim=-1,
@@ -397,7 +388,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
                 desired_pos_b,
                 # T1~T4
                 # self.Forces,
-                # wind vel
+                # Noisy body-frame drag force
                 self.external_forces + noise,
             ],
             dim=-1,
@@ -443,10 +434,6 @@ class QuadcopterEnvMARL(DirectMARLEnv):
 
         # self._actions[env_ids] = 0.0
 
-        # Preserve the historical discarded goal draws and their RNG order.
-        torch.empty_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
-        torch.empty_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
-
         # Reset robot state
         joint_pos = self._robot.data.default_joint_pos[env_ids]
         joint_vel = self._robot.data.default_joint_vel[env_ids]
@@ -457,14 +444,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self._robot.write_root_com_velocity_to_sim(default_root_state[:, 7:], env_ids)
         self._robot.write_joint_state_to_sim(joint_pos, joint_vel, None, env_ids)
 
-        # reset wind velocity
-        # 1. constant wind., same in all envs. 2. different in each env.
-        # self.wind_vel[env_ids, 0] = torch.zeros_like(self.wind_vel[env_ids, 0]).uniform_(-1.5, 1.5)
-        # self.wind_vel[env_ids, 1] = torch.zeros_like(self.wind_vel[env_ids, 1]).uniform_(-1.5, 1.5)
-        self.gauss_wind_seed[env_ids, 0] = 0.0 #torch.zeros_like(self.gauss_wind_seed[env_ids, 0]).uniform_(-1.5, 1.5)
-        self.gauss_wind_seed[env_ids, 1] = 0.0 #torch.zeros_like(self.gauss_wind_seed[env_ids, 1]).uniform_(-1.5, 1.5)
-        # self.wind_vel[env_ids, 0] = torch.zeros_like(self.wind_vel[env_ids, 0]).normal_(0.0, 1.0) #-1.0  # m/s
-        # self.wind_vel[env_ids, 1] = torch.zeros_like(self.wind_vel[env_ids, 1]).normal_(0.0, 1.0)
+        # Reset only the selected rows in still air.
         self.wind_vel[env_ids] = 0.0
         self.external_forces[env_ids, :] = 0.0
 
