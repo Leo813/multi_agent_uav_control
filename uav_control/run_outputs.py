@@ -87,6 +87,7 @@ def run_metadata(args, cfg, learner):
     step_dt = dt * cfg.decimation if dt is not None and hasattr(cfg, "decimation") else None
     return dict(git=git, versions=versions, device=str(learner.device), gpu=gpu,
                 control=asdict(cfg.control), control_dt=step_dt, yaw_inertia=YAW_INERTIA,
+                scenario=cfg.scenario.to_dict(),
                 goal=asdict(cfg.goal), rewards=asdict(cfg.rewards),
                 hover_steps=cfg.goal.required_steps(step_dt) if step_dt is not None else None,
                 max_motor_change=cfg.control.motor_force_rate * step_dt if step_dt is not None else None,

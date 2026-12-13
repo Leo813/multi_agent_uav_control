@@ -159,6 +159,7 @@ def _run(args):
     from .tasks import TASKS, register_tasks
     from .tasks._actuation import ControlLimits
     from .tasks._navigation import GoalConfig, RewardConfig
+    from .tasks._scenario import ScenarioConfig
     from .training import Trainer, seed_everything
     from .run_outputs import RunOutputs, run_metadata
 
@@ -189,6 +190,7 @@ def _run(args):
     cfg.sim.device = args.device
     cfg.seed = args.seed
     cfg.control = ControlLimits(**experiment["control"])
+    cfg.scenario = ScenarioConfig(**experiment["scenario"])
     cfg.goal = GoalConfig(**experiment["goal"])
     cfg.rewards = RewardConfig(**experiment["rewards"])
     cfg.randomize_initial_age = args.randomize_initial_age

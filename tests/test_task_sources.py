@@ -93,6 +93,11 @@ def restore_phase4c(source):
 
 
 def class_fingerprints(source):
+    # Undo only the scenario field and its pre-construction altitude check.
+    for line in ("    scenario: ScenarioConfig = ScenarioConfig()\n",
+                 "        cfg.scenario.validate_altitudes(cfg.control)\n"):
+        assert source.count(line) == 1
+        source = source.replace(line, "")
     source = restore_phase3(restore_phase4a(restore_phase4b(restore_phase4c(source))))
     tree = WithoutTelemetry().visit(ast.parse(source, feature_version=(3, 10)))
     # Normalize only the guarded calls and the exact vectorized statement
@@ -149,6 +154,8 @@ def test_motor_vectorization_exception_keeps_other_source_protections(task, befo
 @pytest.mark.parametrize("before,after", [
     ("fM @ self.fM_to_forces.T", "fM @ self.fM_to_forces"),
     ("_episode.clear_history(self, env_ids)", "_episode.clear_history(self, slice(None))"),
+    ("_episode.place_scenario(self, env_ids,", "_episode.place_scenario(self, slice(None),"),
+    ("cfg.scenario.validate_altitudes(cfg.control)", "cfg.scenario.validate_altitudes(other)"),
     ("self.episode_length_buf >= self.max_episode_length", "self.episode_length_buf > self.max_episode_length"),
     ("_episode.reference_first_command(self)", "_episode.reference_first_command(self.Forces.zero_())"),
     ("self.last_pos.copy_", "self.last_pos.add_"),
@@ -167,9 +174,18 @@ def test_phase4_rejects_changes_to_exact_exceptions(task, before, after):
 
 def test_phase4_shared_episode_code_is_pinned():
     source = (TASK_DIR / "_episode.py").read_text(encoding="utf-8")
+    configurable = '''    """Assign only the resetting clones, leaving orientation and velocity intact."""
+    origins = task.scene.env_origins[ids]
+    task._desired_pos_w[ids] = task.cfg.scenario.place(origins, root[:, :3])'''
+    assert source.count(configurable) == 1
     baseline = """    # Fixed goal one metre along local +x, at the launch altitude.
     task._desired_pos_w[ids] = root[:, :3]
     task._desired_pos_w[ids, 0] += 1.0"""
+    source = source.replace(configurable, '''    """Translate the fixed local scenario into each clone's world frame."""
+    origins = task.scene.env_origins[ids]
+    root[:, :3] = origins
+    root[:, 2] += 1.0
+''' + baseline)
     assert source.count(baseline) == 1
     source = source.replace(baseline, """    goal = origins.clone()
     goal[:, :2] -= 2.5

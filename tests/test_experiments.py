@@ -396,12 +396,15 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
     from test_isaaclab_adapters import NativeStandIn
     from uav_control.tasks import TASKS
 
+    scenario = dict(mode="radial", start_position=[.5, -.25, 1.], horizontal_distance_range=[1., 2.],
+                    goal_z_range=[1.5, 1.5])
     gym = ModuleType("gymnasium")
     gym.registry = {}
     gym.register = lambda **kw: gym.registry.update({kw["id"]: SimpleNamespace(**kw)})
     natives = []
     def make(identifier, *, cfg):
         assert cfg.scene.num_envs == 2 and cfg.sim.device == "cpu" and cfg.seed == 7
+        assert json.loads(json.dumps(cfg.scenario.to_dict())) == scenario
         native = NativeStandIn(task == "MARL")
         natives.append(native)
         return native
@@ -426,7 +429,7 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
     path = write_config(tmp_path, dict(runtime=dict(device="cpu", num_envs=2, updates=1, seed=7,
                                                     output_dir=str(tmp_path / "runs"), checkpoint_interval=1,
                                                     headless=False),
-                                      networks={a: {"hidden_sizes": [8]} for a in agents},
+                                      scenario=scenario, networks={a: {"hidden_sizes": [8]} for a in agents},
                                       learners={a: {"horizon": 2, "mini_batches": 1, "learning_epochs": 1}
                                                 for a in agents}))
     command = ["--task", task, "--config", str(path)]
@@ -435,8 +438,9 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
     saved = first / "checkpoints" / "final.pt"
     original_learner = load_checkpoint(saved).learner
     original_state = clone_tree(learning_state(original_learner))
-    launcher.main([*command, "--checkpoint", str(saved)])
-    launcher.main([*command, "--checkpoint", str(saved), "--mode", "evaluate", "--eval-steps", "4"])
+    reuse = ["--task", task, "--config", str(first / "config.json"), "--checkpoint", str(saved)]
+    launcher.main(reuse)
+    launcher.main([*reuse, "--mode", "evaluate", "--eval-steps", "4"])
     runs = sorted((tmp_path / "runs" / task).iterdir())
     assert len(runs) == 3
     assert app_events == ["opened", "closed"] * 3
@@ -444,6 +448,7 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
         assert json.loads((run / "status.json").read_text())["state"] == "completed"
         config = json.loads((run / "config.json").read_text())
         metadata = json.loads((run / "metadata.json").read_text())
+        assert metadata["scenario"] == config["scenario"] == scenario
         assert config["runtime"]["headless"] is True
         assert config["runtime"]["num_envs"] == 2
         assert metadata["headless"] is True and metadata["physics_dt"] == .01 and metadata["decimation"] == 2
@@ -453,6 +458,7 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
     assert asdict(second.progress) == dict(updates=2, vector_steps=4, transitions=8)
     assert configuration(second.learner) == configuration(original_learner)
     evaluation = json.loads((runs[2] / "evaluation" / "results.json").read_text())
+    assert evaluation["configuration"]["scenario"] == scenario
     assert evaluation["result"]["transitions"] == 8
     assert evaluation["seed"] == 7 and evaluation["requested_steps"] == 4
     assert evaluation["source_checkpoint"] == str(saved.resolve())
