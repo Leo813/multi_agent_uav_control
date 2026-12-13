@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from uav_control.tasks import _navigation
 from uav_control.tasks._actuation import Actuators, ControlLimits
 
 
@@ -29,7 +30,7 @@ def native_motor_math(task, device, dtype=torch.float32):
     tensor_call = setup[-2].value
     tensor_call.keywords.append(ast.keyword(arg="dtype", value=ast.Name(id="dtype", ctx=ast.Load())))
     state = SimpleNamespace(device=device)
-    namespace = {"self": state, "torch": torch, "dtype": dtype}
+    namespace = {"self": state, "torch": torch, "dtype": dtype, "_navigation": _navigation}
     exec(compile(ast.fix_missing_locations(ast.Module(body=setup, type_ignores=[])),
                  "<native motor matrix>", "exec"), namespace)
     force_nodes = [n for n in methods["_pre_physics_step"].body
@@ -86,8 +87,9 @@ def native_dones(state, method, forces, previous, first=False):
     position = forces.new_tensor([0, 0, 1]).repeat(count, 1)
     state._robot = SimpleNamespace(data=SimpleNamespace(root_link_pos_w=position))
     state._desired_pos_w = position + 1
-    state.check_count = forces.new_zeros(count)
-    state.cfg = SimpleNamespace(possible_agents=("Translation", "Yaw"))
+    state.check_count = torch.zeros_like(state.episode_length_buf)
+    state.cfg = SimpleNamespace(possible_agents=("Translation", "Yaw"), goal=_navigation.GoalConfig())
+    state.hover_steps = state.cfg.goal.required_steps(.02)
     died, _ = method(state)
     return died["Translation"] if isinstance(died, dict) else died
 

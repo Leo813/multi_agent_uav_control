@@ -11,7 +11,7 @@ The native launcher accepts `--config experiment.json`. Fresh-run precedence is
 existing defaults, then JSON, then **explicit** CLI runtime options (including
 options equal to their defaults). `--task SARL|MARL` remains required. The
 optional top-level JSON fields are `task` (must match CLI), `runtime`, `control`,
-`networks`, and `learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
+`goal`, `rewards`, `networks`, and `learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
 values, and incompatible task configurations are rejected before AppLauncher
 starts the simulator. Relative config, output, and checkpoint paths use the
 working directory, not the JSON file's directory.
@@ -111,6 +111,32 @@ limits. Metadata also records control interval, maximum per-step change and
 model yaw inertia. Reuse the originating experiment JSON for custom physical
 settings on resume or evaluation. The learner checkpoint alone does not store
 them. Older checkpoints retain their own learner and network configuration.
+
+### Goal and reward settings
+
+Both tasks accept the same optional top-level objects. These are the defaults.
+
+```json
+{
+  "goal": {
+    "radius": 0.25, "hover_seconds": 3.0, "bonus": 200.0,
+    "terminate_on_success": true
+  },
+  "rewards": {
+    "distance_reward_scale": 20.0, "distance_factor": 0.75, "distance_offset": 2.0,
+    "progress": 0.8, "linear_velocity": -0.05, "angular_velocity": -0.01,
+    "thrust_smoothing": -1.5, "moment_smoothing": -1.5
+  }
+}
+```
+
+Radius (m), dwell time (s) and distance factor (1/m) must be positive.
+Distance offset (m), scale, progress weight and total raw bonus are
+nonnegative. Penalty weights are nonpositive. Success ends the episode,
+so `terminate_on_success` must be true. Metadata records both objects and
+the derived `hover_steps`. Reuse the originating config for resume and
+evaluation. Checkpoints alone omit these task settings. See
+[reward allocation and metrics](physical-diagnostics.md#reward-components).
 
 ## Managed artifacts and metrics
 

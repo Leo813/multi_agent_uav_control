@@ -10,6 +10,8 @@ class PhysicalDiagnostics:
         self.initial = torch.zeros(num_envs, device=device)
         self.minimum = torch.zeros_like(self.initial)
         self.first = torch.ones_like(self.initial, dtype=torch.bool)
+        self.longest = torch.zeros_like(self.initial, dtype=torch.float64)
+        self.system_return = torch.zeros_like(self.longest)
         self.returns = {}
         self.transitions = 0
         self.totals = {}
@@ -22,6 +24,8 @@ class PhysicalDiagnostics:
         self.initial[ids] = distance
         self.minimum[ids] = distance
         self.first[ids] = True
+        self.longest[ids] = 0
+        self.system_return[ids] = 0
         for values in self.returns.values():
             values[ids] = 0
 
@@ -37,8 +41,12 @@ class PhysicalDiagnostics:
         self.peaks[name] = torch.maximum(self.peaks[name], peak) if name in self.peaks else peak
 
     @torch.no_grad()
-    def boundaries(self, reasons, died, time_out):
+    def boundaries(self, reasons, failure, success, time_out):
         # Use exactly the masks that determined termination, retaining overlaps.
+        died = failure | success
+        self._add("outcome/success/count", success)
+        self._add("outcome/physical_failure/count", failure)
+        self._add("outcome/timeout_only/count", time_out & ~died)
         reasons = dict(reasons, timeout=time_out)
         for key, mask in reasons.items():
             self._add(f"termination/{key}/count", mask)
@@ -49,9 +57,16 @@ class PhysicalDiagnostics:
         self._add("termination/both/count", died & time_out)
 
     @torch.no_grad()
-    def measure(self, task, distance, rewards):
+    def measure(self, task, system_terms, rewards):
         """Consume the actual component dictionaries and raw task totals before reset."""
         done = task.reset_buf
+        distance = task.goal_distance
+        dwell = task.check_count.double() * task.step_dt
+        self.longest = torch.maximum(self.longest, dwell)
+        self._peak("hover_seconds", dwell)
+        self._add("episode_max_hover", self.longest * done)
+        self._peak("episode_max_hover", self.longest * done)
+        self._measure_system(system_terms, rewards, done)
         self.transitions += done.numel()
         self._add("completed_episodes", done)
         self._add("starts", self.first)
@@ -69,6 +84,7 @@ class PhysicalDiagnostics:
         samples = {
             "navigation/distance_mean": distance,
             "navigation/occupancy_fraction": task.check,
+            "navigation/hover_seconds_mean": dwell,
             "flight/altitude_mean": data.root_link_pos_w[:, 2],
             "flight/linear_speed_mean": norm(data.root_com_lin_vel_b, dim=1),
             "flight/angular_speed_mean": norm(data.root_com_ang_vel_b, dim=1),
@@ -108,6 +124,22 @@ class PhysicalDiagnostics:
                 self._add(prefix + "/mean", terms[:, i])
                 self._add(prefix + "/episode_return_mean", running[:, i] * done)
 
+    def _measure_system(self, terms, rewards, done):
+        # Use raw totals and independently verify them against the seven unique terms.
+        if "policy" in rewards:
+            system = rewards["policy"][1].double()
+        else:
+            shared, yaw = rewards["Yaw"]
+            system = (rewards["Translation"][1].double() + yaw.double()
+                      - shared["distance_to_goal"].double() - shared["encouraging"].double())
+        reconstructed = torch.stack(tuple(terms.values())).sum(dim=0, dtype=torch.float64)
+        self._peak("system_error", (system - reconstructed).abs())
+        self.system_return.add_(system)
+        self._add("system_reward", system)
+        self._add("system_return", self.system_return * done)
+        self._add("bonus_count", terms["goal"] != 0)
+        self._add("bonus_total", terms["goal"])
+
     def drain(self):
         """One host transfer per reporting window. Omit undefined means and fractions."""
         n = self.transitions
@@ -122,9 +154,20 @@ class PhysicalDiagnostics:
         starts = int(values.pop("starts"))
         result = {"physical/transitions": n, "physical/completed_episodes": completed,
                   "physical/navigation/starts": starts}
+        result["physical/navigation/hover_seconds_max"] = values["peak/hover_seconds"]
+        result["physical/system_reward/mean"] = values["system_reward"] / n
+        result["physical/system_reward/reconstruction_error_max"] = values["peak/system_error"]
+        payouts = int(values["bonus_count"])
+        result["physical/bonus/count"] = payouts
+        result["physical/bonus/fraction"] = payouts / n
+        if payouts:
+            result["physical/bonus/amount_mean"] = values["bonus_total"] / payouts
         if starts:
             result["physical/navigation/initial_distance_mean"] = values["initial_distance"] / starts
         if completed:
+            result["physical/system_reward/episode_return_mean"] = values["system_return"] / completed
+            result["physical/navigation/episode_max_hover_seconds_mean"] = values["episode_max_hover"] / completed
+            result["physical/navigation/episode_max_hover_seconds_max"] = values["peak/episode_max_hover"]
             for key in ("final_distance", "minimum_distance"):
                 result[f"physical/navigation/{key}_mean"] = values[key] / completed
         for kind in ("requested", "applied"):
@@ -137,7 +180,7 @@ class PhysicalDiagnostics:
         for agent in self.returns:
             result[f"reward_components/{agent}/reconstruction_error_max"] = values.pop("peak/" + agent)
         for key, value in values.items():
-            if key.startswith("termination/"):
+            if key.startswith(("termination/", "outcome/")):
                 result["physical/" + key] = int(value)
                 if completed:
                     result["physical/" + key.removesuffix("count") + "fraction"] = value / completed

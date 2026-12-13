@@ -18,7 +18,7 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
-from . import _episode
+from . import _episode, _navigation
 from ._actuation import Actuators, ControlLimits, bounded_vector
 from ._compat import quat_apply_inverse
 from .telemetry import write_legacy_csv
@@ -99,11 +99,8 @@ class QuadcopterEnvCfgSARL(DirectRLEnvCfg):
     robot: ArticulationCfg = CRAZYFLIE_CFG.replace(prim_path="/World/envs/env_.*/Robot")
     control: ControlLimits = ControlLimits()
 
-    # reward scales
-    lin_vel_reward_scale = -0.05
-    ang_vel_reward_scale = -0.01
-    distance_to_goal_reward_scale = 20.0
-    encouraging_scale = 0.8
+    goal: _navigation.GoalConfig = _navigation.GoalConfig()
+    rewards: _navigation.RewardConfig = _navigation.RewardConfig()
 
 
 class QuadcopterEnvSARL(DirectRLEnv):
@@ -174,13 +171,10 @@ class QuadcopterEnvSARL(DirectRLEnv):
         self.M = torch.tensor(self.forces_to_fM, device=self.device)
         self.fM_to_forces = torch.linalg.inv(self.M)
 
-        # distance reward
-        self.dFactor = 0.0
-
-        # goal bonus
-        self.check = torch.zeros(self.num_envs, 1, device=self.device)
-        self.check_count = torch.zeros(self.num_envs, device=self.device)
-        self.bonus = torch.zeros(self.num_envs, 1, device=self.device)
+        self.hover_steps = self.cfg.goal.required_steps(self.step_dt)
+        self.check_count = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self.check = torch.zeros_like(self.check_count, dtype=torch.bool)
+        self.bonus = torch.zeros(self.num_envs, device=self.device)
 
         # for plotting
         self.step_count = 0
@@ -364,46 +358,19 @@ class QuadcopterEnvSARL(DirectRLEnv):
         return observations
 
     def _get_rewards(self) -> torch.Tensor:
-        lin_vel = torch.sum(torch.square(self._robot.data.root_com_lin_vel_b), dim=1)
-        ang_vel = torch.sum(torch.square(self._robot.data.root_com_ang_vel_b), dim=1)
-        distance_to_goal = torch.linalg.norm(self._desired_pos_w - self._robot.data.root_link_pos_w, dim=1)
-        distance_to_goal_mapped = 1 - torch.tanh(self.dFactor * distance_to_goal - 2.0)
-        thrust_change = torch.square(self._thrust[:, 0, 2] - self.last_thrust)
-        moment_change = torch.sum(torch.square(self._moment.squeeze(dim=1) - self.last_moment), dim=1)
-        # print(moment_change.shape)
-        rewards = {
-            "lin_vel": lin_vel * self.cfg.lin_vel_reward_scale * self.step_dt,
-            "ang_vel": ang_vel * self.cfg.ang_vel_reward_scale * self.step_dt,
-            "distance_to_goal": distance_to_goal_mapped * self.cfg.distance_to_goal_reward_scale * self.step_dt,
-            "encouraging": self.cfg.encouraging_scale * (torch.linalg.norm(self._desired_pos_w - self.last_pos, dim=1) - distance_to_goal) * self.step_dt,
-            # "exceeding_thrust_limit1": (torch.tanh(4 * (10 * self.Forces[:, 0] + 0.5)) - 0.99) * self.step_dt * 15,
-            # "exceeding_thrust_limit2": (torch.tanh(4 * (10 * self.Forces[:, 1] + 0.5)) - 0.99) * self.step_dt * 15,
-            # "exceeding_thrust_limit3": (torch.tanh(4 * (10 * self.Forces[:, 2] + 0.5)) - 0.99) * self.step_dt * 15,
-            # "exceeding_thrust_limit4": (torch.tanh(4 * (10 * self.Forces[:, 3] + 0.5)) - 0.99) * self.step_dt * 15,
-            "thrust_smoothing": -1.5 * thrust_change * self.step_dt,
-            "moment_smoothing": -1.5 * moment_change * self.step_dt,
-            "goal": self.bonus,
-        }
-        # print(self.step_dt)
+        rewards = _navigation.components(self)
         reward = torch.sum(torch.stack(list(rewards.values())), dim=0)
         # Logging
         for key, value in rewards.items():
             self._episode_sums[key] += value
 
         if getattr(self, "_physical_diagnostics", None) is not None:
-            self._physical_diagnostics.measure(self, distance_to_goal, {"policy": (rewards, reward)})
+            self._physical_diagnostics.measure(self, rewards, {"policy": (rewards, reward)})
         return reward
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         time_out = self.episode_length_buf >= self.max_episode_length
-
-        distance_to_goal = torch.linalg.norm(self._desired_pos_w - self._robot.data.root_link_pos_w, dim=1)
-        self.check = torch.where(distance_to_goal < 0.25, 1.0, 0.0)  # hovering factor
-        self.check_count += self.check
-        self.bonus = torch.where(self.check_count > 300.0, 200, 0.0)
-        died = self.actuators.terminated(
-            self._robot.data.root_link_pos_w[:, 2], self.check_count > 301.0, time_out,
-            getattr(self, "_physical_diagnostics", None))
+        died = _navigation.advance(self, time_out)
 
         return died, time_out
 
@@ -438,8 +405,6 @@ class QuadcopterEnvSARL(DirectRLEnv):
         # self.total_actions[env_ids] = 0.0
         # self.total_actions[env_ids, 0] = 0.2
 
-        # Sample new commands
-        self.dFactor = 0.75  # 1.25, 0.85, 0.5, ... <=> (2, 3, 5, ...)
         # Preserve the historical discarded goal draws and their RNG order.
         torch.empty_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
         torch.empty_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
@@ -467,9 +432,8 @@ class QuadcopterEnvSARL(DirectRLEnv):
 
         _episode.clear_history(self, env_ids)
 
-        # reset goal bonus
-        self.check[env_ids] = 0.0
-        self.check_count[env_ids] = 0.0
+        self.check[env_ids] = False
+        self.check_count[env_ids] = 0
         self.bonus[env_ids] = 0.0
         self.actuators.reset(env_ids)
         if getattr(self, "_physical_diagnostics", None) is not None:

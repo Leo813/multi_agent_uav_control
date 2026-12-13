@@ -88,13 +88,9 @@ class Actuators:
         self.wrench = self.applied @ mixer.T
         self.first.zero_()
 
-    def terminated(self, altitude, occupied, timeout, diagnostics):
-        reasons = dict(self.violations, minimum_altitude=altitude < self.limits.min_altitude,
-                       maximum_altitude=altitude > self.limits.max_altitude, goal_occupancy=occupied)
-        died = torch.stack(tuple(reasons.values())).any(dim=0)
-        if diagnostics is not None:
-            diagnostics.boundaries(reasons, died, timeout)
-        return died
+    def failure_reasons(self, altitude):
+        return dict(self.violations, minimum_altitude=altitude < self.limits.min_altitude,
+                    maximum_altitude=altitude > self.limits.max_altitude)
 
     def write(self, robot, body_ids, external_forces):
         """Apply rotor wrench plus body-frame drag throughout the decimation interval."""

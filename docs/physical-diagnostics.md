@@ -23,7 +23,7 @@ One transition is one UAV control step (two 0.01 s physics steps). Unless
 specified otherwise, means weight each environment-step equally, including
 terminal steps. The accumulator reduces batches on device without autograd,
 then transfers summary scalars together once per window. Draining clears window
-totals and peaks. Running minima and component returns survive update boundaries.
+totals and peaks. Episode minima, longest streaks and returns survive update boundaries.
 A native resume starts fresh episodes and discards unfinished diagnostic state.
 An initial reset never counts as a completion. Counts can be zero. Means and
 fractions with an empty denominator are omitted.
@@ -38,7 +38,11 @@ All keys below have prefix `physical/`. Norms are Euclidean.
 | `navigation/starts`, `navigation/initial_distance_mean` | Count of first steps and mean reset-pose distance to goal (m) for those starts. A reset at the end of a window contributes when the next action occurs. |
 | `navigation/distance_mean` | Post-physics world root-link distance to the world goal (m). |
 | `navigation/final_distance_mean`, `navigation/minimum_distance_mean` | Means over completed episodes (m). Final uses the last pre-reset position. Minimum includes the reset pose and all sampled positions through termination or timeout. |
-| `navigation/occupancy_fraction` | Fraction of transitions with distance strictly below 0.25 m, from the native indicator. |
+| `navigation/occupancy_fraction` | Fraction of transitions strictly inside the configured radius (default 0.25 m). |
+| `navigation/hover_seconds_mean`, `navigation/hover_seconds_max` | Mean and maximum current consecutive time inside the region across transitions, including zeros outside. |
+| `navigation/episode_max_hover_seconds_mean`, `navigation/episode_max_hover_seconds_max` | Mean and maximum of each completed episode's longest uninterrupted stay (s), including earlier windows. |
+| `outcome/<name>/count`, `outcome/<name>/fraction` | Exclusive counts and fractions of completed physical episodes. `physical_failure` takes priority over `success`, then `timeout_only`. Counts sum to completions. |
+| `bonus/count`, `bonus/fraction`, `bonus/amount_mean` | Nonzero payouts, fraction of all transitions paid and mean total raw bonus per payout. A configured zero bonus leaves success counts intact. |
 | `flight/altitude_mean` | World root-link z (m) after physics. |
 | `flight/linear_speed_mean`, `flight/angular_speed_mean` | Body-frame center-of-mass velocity norms after physics (m/s and rad/s). |
 | `flight/tilt_mean` | Angle between body +z and world up (rad), from acos of the clamped negative body z component of projected unit gravity after physics. |
@@ -64,7 +68,7 @@ to diagnostics. The table shows defaults from the [control settings](training-wo
 | `negative_motor_force` | Any request below 0 N. With a positive configured minimum, `below_min_motor_force` reports requests below that minimum instead. |
 | `excessive_motor_force` | Any request above 0.16 N. |
 | `motor_force_change` | Any requested rotor differs from its last applied force by more than rate × control interval (0.10 N). Exempt only on the first step. |
-| `goal_occupancy` | Updated cumulative in-region count > 301. Leaving the region does not clear it. This cannot establish consecutive hovering. |
+| `goal_occupancy` | Consecutive occupancy reaches the threshold (default 150 transitions), even if simultaneous physical failure prevents success. |
 | `timeout` | Incremented age reaches the configured maximum (1,000 control steps). Only the first reset of fresh training can opt in to [staggered ages](training-workflow.md#experiment-configuration). |
 | `simultaneous` | At least two of the above conditions, including timeout, on one transition. |
 | `terminated`, `truncated`, `both` | Native termination, timeout, and their intersection. Completions equal terminated plus truncated minus both. MARL resets when all agents terminate or all time out. These tasks share the flags. |
@@ -80,14 +84,14 @@ terms appear once in each agent's own return. Only reset rows are cleared.
 All outputs are in reward units.
 
 For the current tasks, h = 0.02 s, D is goal distance (m), Dprev uses the
-task's stored previous position, and C is the cumulative in-region count.
+task's stored previous position. Values below use the shared defaults.
 SARL's `policy` receives every term. The last column specifies MARL recipients.
 
 | Term | Weighted contribution per step | MARL |
 | --- | --- | --- |
-| `distance_to_goal` | Nonnegative. SARL `20 h (1 − tanh(0.75 D − 2))`, MARL `20 h (1 − tanh(0.75 (D − 2)))` | Both |
+| `distance_to_goal` | `20 h (1 − tanh(0.75 (D − 2)))` | Both |
 | `encouraging` | `0.8 h (Dprev − D)`, positive on approach and negative on retreat | Both |
-| `goal` | If C > 300, 200 for SARL or 100 per MARL agent, otherwise zero. No h factor. | Both |
+| `goal` | Once on successful termination, 200 for SARL or 100 per MARL agent. No h factor. | Both |
 | `lin_vel` | `−0.05 h` times squared body linear speed (m²/s²) | Translation |
 | `ang_vel` | `−0.01 h` times squared body angular speed (rad²/s²) | Translation |
 | `thrust_smoothing` | `−1.5 h` times squared thrust change (N²) | Yaw |
@@ -100,7 +104,12 @@ Both smoothing terms are zero on the first command after each reset. From
 step two they compare consecutive **requested** commands from that episode.
 The legacy CSV command traces also represent requests.
 
+`physical/system_reward/mean` averages the raw SARL reward or the sum of
+MARL rewards minus one copy of distance and progress per UAV transition.
+`physical/system_reward/episode_return_mean` averages undiscounted totals
+over completed UAV episodes. `physical/system_reward/reconstruction_error_max`
+checks the largest absolute step difference against the seven unique weighted
+terms, including the full bonus. This reporting metric never enters optimization.
+
 These summaries cannot establish measured rotor response, continuous-time
-extrema, sustained hover success or curriculum performance. They preserve the
-existing scenario overrides and observation reference frames.
-No trajectory traces or new physical success tests are produced.
+extrema, dynamic equilibrium or curriculum performance.

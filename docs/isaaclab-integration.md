@@ -153,12 +153,30 @@ and pin the actuator helper. Headless seed-0 checks covered both physics
 substeps, partial resets, 24,576 training transitions per task and 100-step
 checkpoint evaluation. These short runs establish basic operation only.
 
+## Phase 4C goal achievement and rewards
+
+Each UAV counts consecutive post-physics distances strictly inside the goal
+radius. A sample on or outside the boundary clears the streak. Resets clear
+only the affected rows and contribute no time. The required count rounds
+duration / control interval up, allowing for roundoff at integral ratios.
+The 3 s default is an engineering choice resolving a historical timestep
+ambiguity. It gives 150 control steps at 0.02 s within a 0.25 m radius.
+This tests occupancy alone, without velocity or attitude conditions.
+
+At the threshold, a physical violation takes priority and suppresses the
+bonus. Otherwise the episode terminates successfully and pays 200 once
+(100 to each MARL agent). Timeouts retain their independent truncation flag,
+including at success. Both tasks use the same distance curve centered at 2 m.
+See [configuration](training-workflow.md#goal-and-reward-settings) and
+[system reward](physical-diagnostics.md#reward-components). Older checkpoints
+load under the current semantics. Compare task hashes and saved settings.
+
 ## Limitations and validation
 
 Preserved task behavior needs review before research results are interpreted:
 
-- Local scenarios are fixed. SARL/MARL differ in wind means, distance shaping
-  and bonuses. Goal occupancy remains cumulative.
+- Local scenarios are fixed. SARL and MARL still differ in wind means.
+  Short runs under these conditions cannot establish comparative performance.
 - Synchronous optional telemetry can limit throughput. Legacy CSV columns may
   differ in length and are padded with blanks;
   this does not establish sample alignment. I/O errors warn rather than stop training.

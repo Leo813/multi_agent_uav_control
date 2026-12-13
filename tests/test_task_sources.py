@@ -12,6 +12,7 @@ import torch
 
 from phase4a_source import restore_phase3
 from phase4b_source import restore_phase4a
+from phase4c_source import restore_actuation, restore_phase4b
 
 from uav_control.tasks import TASKS
 from uav_control.tasks._compat import quat_apply_inverse
@@ -65,7 +66,7 @@ def strip_diagnostic_calls(cls):
 
 
 def class_fingerprints(source):
-    source = restore_phase3(restore_phase4a(source))
+    source = restore_phase3(restore_phase4a(restore_phase4b(source)))
     tree = WithoutTelemetry().visit(ast.parse(source, feature_version=(3, 10)))
     # Normalize only the guarded calls and the exact vectorized statement
     # before checking unchanged upstream fingerprints. All surrounding code,
@@ -106,7 +107,7 @@ def test_preserved_task_classes_and_configuration(task):
 @pytest.mark.parametrize("before,after", [
     ("self.d = 0.05", "self.d = 0.06"),
     ("self.Forces.copy_(fM", "self.Forces.zero_()\n        self.Forces.copy_(fM"),
-    ("-1.5 * moment_change", "-1.0 * moment_change"),
+    ("self.c_tf = 0.006", "self.c_tf = 0.005"),
 ])
 def test_motor_vectorization_exception_keeps_other_source_protections(task, before, after):
     source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
@@ -120,9 +121,11 @@ def test_motor_vectorization_exception_keeps_other_source_protections(task, befo
     ("_episode.clear_history(self, env_ids)", "_episode.clear_history(self, slice(None))"),
     ("self.episode_length_buf >= self.max_episode_length", "self.episode_length_buf > self.max_episode_length"),
     ("_episode.reference_first_command(self)", "_episode.reference_first_command(self.Forces.zero_())"),
-    ("self.check_count > 301.0", "self.check_count > 300.0"),
+    ("self.last_pos.copy_", "self.last_pos.add_"),
+    ("_navigation.advance(self, time_out)", "_navigation.advance(self, ~time_out)"),
+    ("_navigation.components(self)", "_navigation.components(other)"),
+    ("self.check_count[env_ids] = 0", "self.check_count[:] = 0"),
     ("self.actuators.constrain(self.Forces, self.M)", "self.actuators.constrain(self.Forces.zero_(), self.M)"),
-    ("self.actuators.terminated(", "self.actuators.violations.clear() or self.actuators.terminated("),
     ("self.actuators.write(", "self.actuators.write_invalid("),
 ])
 def test_phase4_rejects_changes_to_exact_exceptions(task, before, after):
@@ -140,7 +143,10 @@ def test_phase4_shared_episode_code_is_pinned():
         "Establish the reference before _get_dones consumes the first-step guard.")
     assert hashlib.sha256(original.encode()).hexdigest() == "b4363b2d9bc30f14ebda40041fe2e250d630a3f60d0ebd29c2a1fafeeffe15ee"
     actuation = (TASK_DIR / "_actuation.py").read_text(encoding="utf-8")
-    assert hashlib.sha256(actuation.encode()).hexdigest() == "7a36de30f4436db14eaecbe8754d0c4138a67d4addae1fec8089c04ff37ac14f"
+    original = restore_actuation(actuation)
+    assert hashlib.sha256(original.encode()).hexdigest() == "7a36de30f4436db14eaecbe8754d0c4138a67d4addae1fec8089c04ff37ac14f"
+    navigation = (TASK_DIR / "_navigation.py").read_text(encoding="utf-8")
+    assert hashlib.sha256(navigation.encode()).hexdigest() == "c402e594d9311ac5e1212c4f44be4fe6481a462e6cc98f39e7cd7e651aaf5476"
 
 
 @pytest.mark.parametrize("shape", [(1,), (8,), (2, 3)])

@@ -12,6 +12,10 @@ from .mappo import MAPPOConfig
 from .networks import NetworkConfig
 from .ppo import PPOConfig
 from .tasks._actuation import ControlLimits
+from .tasks._navigation import GoalConfig, RewardConfig
+
+
+SECTIONS = ("task", "runtime", "networks", "learners", "control", "goal", "rewards")
 
 
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
@@ -46,7 +50,7 @@ def read_config(path):
             raise ValueError(f"Invalid JSON number: {value}")
         document = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_pairs,
                               parse_constant=invalid_number)
-        _object(document, ("task", "runtime", "networks", "learners", "control"), "experiment")
+        _object(document, SECTIONS, "experiment")
         _object(document.get("runtime", {}), RUNTIME_DEFAULTS, "runtime")
         return document
     except (OSError, ValueError) as error:
@@ -98,8 +102,7 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     Checkpoint conflicts compare only fields actually supplied by the user, not
     fresh-run defaults. Dimensions may be repeated but cannot be changed.
     """
-    document = _object(document if document is not None else {},
-                       ("task", "runtime", "networks", "learners", "control"), "experiment")
+    document = _object(document if document is not None else {}, SECTIONS, "experiment")
     if document.get("task", task) != task:
         raise ValueError("JSON task does not match --task")
     runtime = dict(RUNTIME_DEFAULTS)
@@ -107,8 +110,10 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     runtime.update(_object(runtime_overrides or {}, runtime, "runtime overrides"))
     validate_runtime(runtime)
     network_defaults, learner_defaults = defaults(task)
-    control = ControlLimits(**_object(document.get("control", {}), asdict(ControlLimits()), "control"))
-    resolved = {"task": task, "runtime": runtime, "control": asdict(control)}
+    resolved = {"task": task, "runtime": runtime}
+    for section, schema in (("control", ControlLimits), ("goal", GoalConfig), ("rewards", RewardConfig)):
+        supplied = _object(document.get(section, {}), (f.name for f in fields(schema)), section)
+        resolved[section] = asdict(schema(**supplied))
     for section, base in (("networks", network_defaults), ("learners", learner_defaults)):
         supplied = _object(document.get(section, {}), base, section)
         resolved[section] = {}

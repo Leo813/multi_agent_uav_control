@@ -21,6 +21,7 @@ from uav_control.isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapt
 from uav_control.run_outputs import RunOutputs
 from uav_control.training import Trainer
 from uav_control.tasks._actuation import Actuators, ControlLimits
+from uav_control.tasks import _navigation
 
 
 def test_entropy_is_per_coordinate_even_when_regularization_is_off():
@@ -58,13 +59,13 @@ class ScriptedTask(NativeStandIn):
         self.M = mixer.M
         tree = ast.parse((TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8"))
         method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_get_rewards")
-        namespace = {"torch": torch}
+        namespace = {"torch": torch, "_navigation": _navigation}
         exec(compile(ast.Module(body=[method], type_ignores=[]), "<native rewards>", "exec"), namespace)
         self.rewards = namespace["_get_rewards"]
-        self.cfg = SimpleNamespace(state_space=-1, possible_agents=self.possible_agents, lin_vel_reward_scale=-.05,
-                                   ang_vel_reward_scale=-.01, distance_to_goal_reward_scale=20.,
-                                   encouraging_scale=.8)
-        self.step_dt, self.dFactor = .02, .75
+        self.cfg = SimpleNamespace(state_space=-1, possible_agents=self.possible_agents,
+                                   goal=_navigation.GoalConfig(), rewards=_navigation.RewardConfig())
+        self.step_dt = .02
+        self.hover_steps = self.cfg.goal.required_steps(self.step_dt)
         self._episode_sums = defaultdict(lambda: torch.zeros(2))
         self.data = SimpleNamespace(root_link_pos_w=torch.tensor([[0., 0., 1.]] * 2),
                                     root_com_lin_vel_b=torch.ones(2, 3),
@@ -79,7 +80,7 @@ class ScriptedTask(NativeStandIn):
         self.actuators = Actuators(self.Forces, self.cfg.control, self.step_dt)
         self.episode_length_buf = torch.zeros(2, dtype=torch.long)
         self.max_episode_length = 100
-        self.check_count = torch.zeros(2)
+        self.check_count = torch.zeros(2, dtype=torch.long)
         self._thrust = torch.tensor([[[0., 0., .28]]] * 2)
         self._moment = torch.zeros(2, 1, 3)
         self.last_thrust, self.last_moment = torch.zeros(2), torch.zeros(2, 3)
@@ -142,7 +143,7 @@ def test_individual_reasons_and_overlaps(multi, reason):
         task.Forces[:, 0] = .13
         task.actuators.first[0] = False  # Row 1 still has the first-step guard.
     elif reason == "goal_occupancy":
-        task.check_count[0] = 301
+        task.check_count[0] = task.hover_steps - 1
         task._desired_pos_w[0, 0] = 1.  # Match the scripted first step.
     else:
         task.episode_length_buf[0] = task.max_episode_length
@@ -252,6 +253,9 @@ def test_training_equivalence_and_evaluation(multi):
     result = evaluate(learner, adapter, max_steps=5)
     assert result["diagnostics"]["physical/transitions"] == 10
     assert result["diagnostics"]["physical/completed_episodes"] == 3
+    assert result["diagnostics"]["physical/outcome/timeout_only/count"] == 3
+    assert result["diagnostics"]["physical/system_reward/reconstruction_error_max"] < 1e-6
+    assert "physical/system_reward/episode_return_mean" in result["diagnostics"]
     assert all(stats["episodes"] == 3 for stats in result["agents"].values())
 
 
