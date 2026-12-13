@@ -11,7 +11,7 @@ The native launcher accepts `--config experiment.json`. Fresh-run precedence is
 existing defaults, then JSON, then **explicit** CLI runtime options (including
 options equal to their defaults). `--task SARL|MARL` remains required. The
 optional top-level JSON fields are `task` (must match CLI), `runtime`, `control`,
-`scenario`, `goal`, `rewards`, `networks`, and `learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
+`scenario`, `wind`, `goal`, `rewards`, `networks`, and `learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
 values, and incompatible task configurations are rejected before AppLauncher
 starts the simulator. Relative config, output, and checkpoint paths use the
 working directory, not the JSON file's directory.
@@ -157,6 +157,71 @@ goals or a simulator trajectory. Older JSON files without `scenario` use the
 fixed defaults. Historical checkpoints alone cannot identify their original
 scenario.
 
+### Wind settings
+
+The top-level `wind` object works with either task and every navigation
+scenario. See the [JSON examples](../README.md#wind-disturbances). Omit
+`wind` or use `{}` for the original still-air baseline. All modes accept
+`force_observation_std`, the standard deviation of independent measurement
+noise per body axis (default 0.003 N). Use zero for a noiseless reading.
+
+| `mode` | Required settings | Physical wind |
+| --- | --- | --- |
+| `zero` (default) | None | Exactly zero, with no wind RNG draws. |
+| `constant` | `assignment` and its vector or range | One vector held for each episode. |
+| `gaussian` | Same assignment fields plus `sigma` and `correlation_time` | Episode mean plus a time-varying Gaussian deviation. |
+
+All velocities are in world axes in m/s. For `constant` and `gaussian`,
+choose exactly one assignment for the mean vector.
+
+| `assignment` | Field | How the mean is chosen |
+| --- | --- | --- |
+| `fixed_vector` | `vector: [vx, vy, vz]` | Same signed components for every environment. |
+| `eight_directions` | `speed_range: [low, high]` | Independent uniform choice of 0°, 45°, …, 315°. Diagonal unit components have magnitude 1/√2. Counts can differ by heading. |
+| `random_direction` | `speed_range: [low, high]` | Independent uniform angle on [0, 2π). |
+
+The two randomized assignments draw speed uniformly and independently of
+angle at each row's reset. Angle runs from +x toward +y and indicates where
+the air moves. The mean vector is `speed × [cos θ, sin θ, 0]`. Equal range
+endpoints fix the speed. Set `0 ≤ low ≤ high`. Use a fixed vector to repeat
+a specific direction across all episodes.
+
+In Gaussian mode, `sigma` is the stationary **standard deviation** in m/s.
+A scalar expands to three equal components in saved JSON. A three-element
+array sets x, y and z separately. Variance on each axis is its σ². Set the
+third component to zero to keep a horizontal mean free of vertical fluctuations.
+At reset each component starts with an independent draw from N(0, σ²).
+For control interval Δt and positive `correlation_time` τ in seconds, the
+discrete Ornstein–Uhlenbeck update is
+
+```text
+α = exp(−Δt / τ)
+δ_next = α δ + σ sqrt(1 − α²) ε
+wind = episode_mean + δ_next
+```
+
+Each ε is an independent standard normal draw per row, axis and interval.
+After one correlation time the expected correlation of the deviation is 1/e.
+Zero correlation time gives α = 0 and independent deviations at every step.
+All-zero σ skips fluctuation draws and gives the assigned mean exactly.
+The speed range bounds the mean. Gaussian deviations are unbounded and
+unclipped, so actual speeds can exceed that range. This simplified disturbance
+model has no atmospheric turbulence validation.
+
+All numeric inputs must be finite float32 values. Standard deviations,
+correlation time and speeds must be nonnegative. Unknown, inactive, null
+or missing required fields fail validation before simulator startup.
+`config.json` and `metadata.json` retain the effective active settings.
+
+Only resetting environments receive new assignments and initial deviations.
+The experiment's PyTorch RNG also supplies policy, goal and observation draws.
+Repeatability depends on device, seed, reset batches, step sequence and other
+RNG consumption. SARL and MARL can follow different wind trajectories at the
+same seed. Reuse the originating `--config` with `--checkpoint` to retain the
+model settings. Native resume starts fresh physical episodes and wind states.
+Deterministic evaluation selects deterministic actions while stochastic wind
+and measurement noise remain active as configured.
+
 ### Goal and reward settings
 
 Both tasks accept the same optional top-level objects. These are the defaults.
@@ -189,7 +254,7 @@ Every managed training, resume, or evaluation invocation creates a fresh
 `outputs/SARL|MARL/<task>-<UTC timestamp>-seed<N>-<UUID suffix>/` directory:
 
 ```text
-config.json            # resolved runtime, control, scenario, goal, rewards, networks and learners
+config.json            # resolved runtime, control, scenario, wind, goal, rewards, networks and learners
 metadata.json          # Git revision/dirty flag, versions, device/GPU, task source hashes
 status.json            # running -> completed, interrupted, or failed
 training.log           # project update/status JSON; no simulator stdout/stderr capture

@@ -97,20 +97,39 @@ that target and the reset pose before the first action.
 CPU scenes explicitly filter clone collisions with the ground as
 a global prim. Replicated GPU scenes use Isaac Lab environment IDs.
 
-Wind is identically zero. Air resistance still acts along all three axes.
-The body force is `−0.01 × (body velocity − wind in body coordinates)`.
-Observations end with this force plus zero-mean Gaussian noise of standard
-deviation 0.003 N per component. Both MARL agents see the same noisy force.
-The noise never enters the applied wrench.
-
 Resets restore the asset pose orientation and velocity defaults. Only reset
 rows clear their histories. Their first command sets the smoothing reference.
 MARL Translation observes the first two columns of the current body-to-world
 rotation, including after automatic resets. Control uses the refreshed
 center-of-mass velocity buffer. Episodes normally start at zero age and time
 out after 1,000 control steps (20 s). See [initial age](training-workflow.md#experiment-configuration).
-The fixed scenario consumes no goal or wind draws. Random goal sampling
-shares the experiment RNG and can change subsequent random samples.
+The fixed scenario consumes no goal draws. With default still air there are
+also no wind draws. Random goal and wind sampling share the experiment RNG.
+
+## Wind and force timing
+
+Both tasks use the same [wind model](training-workflow.md#wind-settings).
+The reset observation uses the new episode's wind and the asset's reset
+orientation and velocity. This gives zero drag at rest in still air. For
+nonzero wind, the reset force is computed before any new action is applied.
+
+At the start of each control interval, including the first after reset,
+`_pre_physics_step` advances any Gaussian fluctuation once. It rotates the
+actual world wind into body coordinates with `quat_apply_inverse` using the
+current scalar-first link quaternion. Linear drag acts along all three axes
+even in still air. The body force in N is
+`−0.01 × (body COM velocity − body-frame wind)`.
+The actuator applies this same force alongside the rotor wrench throughout
+both 0.01 s physics steps of the 0.02 s interval.
+
+For continuing rows, the last three observation components measure the
+drag just applied. The measurement uses the pre-integration force even if
+the vehicle has since changed speed or orientation. Automatic resets replace
+only the affected rows with reset-state drag. A separate zero-mean Gaussian
+draw adds measurement noise (default 0.003 N per component). Both MARL agents
+receive the same sample. The observation draw is retained even at zero noise
+scale to keep the RNG sequence aligned for identical commands and resets.
+Noise never enters the physical wrench. No wind channels are added.
 
 ## Controller and actuators
 

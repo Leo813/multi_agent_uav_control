@@ -85,6 +85,7 @@ class ScriptedTask(NativeStandIn):
         self._moment = torch.zeros(2, 1, 3)
         self.last_thrust, self.last_moment = torch.zeros(2), torch.zeros(2, 3)
         self.wind_vel = torch.tensor([[3., 4., 0.]] * 2)
+        self.wind_state = SimpleNamespace(mean=self.wind_vel, delta=torch.zeros_like(self.wind_vel))
         self.external_forces = torch.tensor([[0., .01, 0.]] * 2)
 
     def reset_rows(self, ids):

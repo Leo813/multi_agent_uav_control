@@ -20,6 +20,7 @@ from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
 from . import _episode, _navigation
 from ._scenario import ScenarioConfig
+from ._wind import WindConfig, WindState, reset_wind
 from ._actuation import Actuators, ControlLimits, decoupled_moments
 from ._compat import quat_apply_inverse
 from .telemetry import write_legacy_csv
@@ -111,6 +112,7 @@ class QuadcopterEnvCfgMARL(DirectMARLEnvCfg):
     robot: ArticulationCfg = CRAZYFLIE_CFG.replace(prim_path="/World/envs/env_.*/Robot")
     control: ControlLimits = ControlLimits()
     scenario: ScenarioConfig = ScenarioConfig()
+    wind: WindConfig = WindConfig()
 
     goal: _navigation.GoalConfig = _navigation.GoalConfig()
     rewards: _navigation.RewardConfig = _navigation.RewardConfig()
@@ -176,6 +178,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
 
         # wind drag
         self.wind_vel = torch.zeros(self.num_envs, 3, device=self.device)
+        self.wind_state = WindState(self.wind_vel, cfg.wind, self.step_dt)
         self.w_coefficient = 0.01
         self.external_forces = torch.zeros(self.num_envs, 3, device=self.device)
 
@@ -339,7 +342,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
             # print(self._thrust[0, 0, 2])
             # print(self.last_thrust[0])
 
-        # Still air leaves velocity-dependent body drag active.
+        self.wind_state.advance()
         wind_vec_b = quat_apply_inverse(self._robot.data.root_link_state_w[:, 3:7], self.wind_vel)
         self.external_forces = -1.0 * self.w_coefficient * (self._robot.data.root_com_lin_vel_b - wind_vec_b)
 
@@ -363,7 +366,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
             self._robot.data.root_link_state_w[:, :3], self._robot.data.root_link_state_w[:, 3:7], self._desired_pos_w
         )
 
-        noise = torch.zeros_like(self.external_forces).normal_(0.0, 0.003)
+        noise = torch.zeros_like(self.external_forces).normal_(0.0, self.cfg.wind.force_observation_std)
 
         # The controller used the pre-step orientation. Read current body axes
         # after physics and any automatic resets (columns of body-to-world R).
@@ -447,9 +450,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         self._robot.write_root_com_velocity_to_sim(default_root_state[:, 7:], env_ids)
         self._robot.write_joint_state_to_sim(joint_pos, joint_vel, None, env_ids)
 
-        # Reset only the selected rows in still air.
-        self.wind_vel[env_ids] = 0.0
-        self.external_forces[env_ids, :] = 0.0
+        reset_wind(self, env_ids, default_root_state)
 
         _episode.clear_history(self, env_ids)
 

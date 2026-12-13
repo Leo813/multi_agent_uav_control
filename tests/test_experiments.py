@@ -398,6 +398,8 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
 
     scenario = dict(mode="radial", start_position=[.5, -.25, 1.], horizontal_distance_range=[1., 2.],
                     goal_z_range=[1.5, 1.5])
+    wind = dict(mode="gaussian", assignment="eight_directions", speed_range=[1., 2.],
+                sigma=[.2, .2, 0.], correlation_time=.5, force_observation_std=.001)
     gym = ModuleType("gymnasium")
     gym.registry = {}
     gym.register = lambda **kw: gym.registry.update({kw["id"]: SimpleNamespace(**kw)})
@@ -405,6 +407,7 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
     def make(identifier, *, cfg):
         assert cfg.scene.num_envs == 2 and cfg.sim.device == "cpu" and cfg.seed == 7
         assert json.loads(json.dumps(cfg.scenario.to_dict())) == scenario
+        assert json.loads(json.dumps(cfg.wind.to_dict())) == wind
         native = NativeStandIn(task == "MARL")
         natives.append(native)
         return native
@@ -429,7 +432,7 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
     path = write_config(tmp_path, dict(runtime=dict(device="cpu", num_envs=2, updates=1, seed=7,
                                                     output_dir=str(tmp_path / "runs"), checkpoint_interval=1,
                                                     headless=False),
-                                      scenario=scenario, networks={a: {"hidden_sizes": [8]} for a in agents},
+                                      scenario=scenario, wind=wind, networks={a: {"hidden_sizes": [8]} for a in agents},
                                       learners={a: {"horizon": 2, "mini_batches": 1, "learning_epochs": 1}
                                                 for a in agents}))
     command = ["--task", task, "--config", str(path)]
@@ -449,6 +452,7 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
         config = json.loads((run / "config.json").read_text())
         metadata = json.loads((run / "metadata.json").read_text())
         assert metadata["scenario"] == config["scenario"] == scenario
+        assert metadata["wind"] == config["wind"] == wind
         assert config["runtime"]["headless"] is True
         assert config["runtime"]["num_envs"] == 2
         assert metadata["headless"] is True and metadata["physics_dt"] == .01 and metadata["decimation"] == 2
@@ -459,6 +463,7 @@ def test_managed_launcher_configuration_resume_and_evaluation(tmp_path, monkeypa
     assert configuration(second.learner) == configuration(original_learner)
     evaluation = json.loads((runs[2] / "evaluation" / "results.json").read_text())
     assert evaluation["configuration"]["scenario"] == scenario
+    assert evaluation["configuration"]["wind"] == wind
     assert evaluation["result"]["transitions"] == 8
     assert evaluation["seed"] == 7 and evaluation["requested_steps"] == 4
     assert evaluation["source_checkpoint"] == str(saved.resolve())
