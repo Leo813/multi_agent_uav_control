@@ -85,7 +85,7 @@ python train_agent.py --task MARL --mode evaluate --checkpoint outputs/marl.pt -
 Omitting `--num_envs` preserves the original task's 4096 environments.
 Official AppLauncher options, including `--device cuda:0`, are also available.
 Bare `--help` works in the prepared environment. Use `--config experiment.json`
-for custom networks, learner hyperparameters, physical limits, scenarios, goals and rewards. See the
+for custom networks, learner hyperparameters, physical limits, scenarios, wind, goals and rewards. See the
 [JSON examples and schema](docs/training-workflow.md#experiment-configuration).
 
 ### Navigation scenarios
@@ -120,6 +120,52 @@ altitude independently. A change in altitude increases the 3D goal distance.
 
 See [sampling, validation and reproducibility](docs/training-workflow.md#navigation-scenarios)
 for the exact distributions and required fields.
+
+### Wind disturbances
+
+Choose one `wind` object for either task. Each example is a complete experiment
+file that can also be combined with a `scenario` in the same JSON object.
+To record speeds and applied drag, run
+`python train_agent.py --task MARL --headless --config experiment.json --num_envs 64 --updates 2 --physical-diagnostics`.
+
+**Still air** is the default. Velocity-dependent drag stays active. The
+observation noise standard deviation is in newtons.
+
+```json
+{"wind": {"mode": "zero", "force_observation_std": 0.003}}
+```
+
+**Fixed vector** applies the same world velocity in m/s to all environments.
+
+```json
+{"wind": {"mode": "constant", "assignment": "fixed_vector", "vector": [1, -0.5, 0]}}
+```
+
+**Eight directions** assigns each new episode one of eight horizontal headings
+at 45° intervals. This example uses 0.5 m/s on every heading, including diagonals.
+
+```json
+{"wind": {"mode": "constant", "assignment": "eight_directions", "speed_range": [0.5, 0.5]}}
+```
+
+**Random direction** draws a continuous horizontal angle and an independent
+speed. The assigned wind stays constant until that environment resets.
+
+```json
+{"wind": {"mode": "constant", "assignment": "random_direction", "speed_range": [0.5, 2]}}
+```
+
+**Gaussian wind** varies around an episode mean selected by any of the three
+assignments. This example uses different fluctuation standard deviations on
+the world x, y and z axes and a correlation time of 0.1 s.
+
+```json
+{"wind": {"mode": "gaussian", "assignment": "random_direction", "speed_range": [0.25, 1.25],
+          "sigma": [0.3, 0.2, 0.1], "correlation_time": 0.1, "force_observation_std": 0.002}}
+```
+
+Each run uses one configuration. See [wind settings](docs/training-workflow.md#wind-settings)
+for the sampling model, reset behavior and reproducibility limits.
 
 ### Run outputs and evaluation
 
@@ -169,7 +215,7 @@ Managed checkpoints can also be passed directly to `--checkpoint`, for example
 commands save frozen deterministic results under the new run's `evaluation/`.
 For resume and evaluation, pass the original run's `config.json` with
 `--config` to preserve task settings, and set the new runtime limits explicitly.
-Checkpoints alone do not identify the original navigation scenario.
+Checkpoints alone do not identify the original navigation scenario or wind settings.
 To evaluate a managed run in PowerShell, replace the example path below.
 
 ```powershell

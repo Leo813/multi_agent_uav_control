@@ -80,6 +80,8 @@ class PhysicalDiagnostics:
         applied_force = task.external_forces.clone()
         applied_force[:, 2] += motors.wrench[:, 0]
         norm = torch.linalg.vector_norm
+        wind_speed = norm(task.wind_vel, dim=1)
+        self._peak("wind_speed", wind_speed)
         # Projected gravity is a unit vector in the body frame, down at level.
         samples = {
             "navigation/distance_mean": distance,
@@ -98,7 +100,9 @@ class PhysicalDiagnostics:
             "control/gyro_roll_mean": motors.gyro[:, 0],
             "control/gyro_pitch_mean": motors.gyro[:, 1],
             "control/gyro_norm_mean": norm(motors.gyro, dim=1),
-            "disturbance/wind_speed_mean": norm(task.wind_vel, dim=1),
+            "disturbance/wind_speed_mean": wind_speed,
+            "disturbance/mean_wind_norm_mean": norm(task.wind_state.mean, dim=1),
+            "disturbance/fluctuation_norm_mean": norm(task.wind_state.delta, dim=1),
             "disturbance/external_force_norm_mean": norm(task.external_forces, dim=1),
         }
         for name, values in samples.items():
@@ -155,6 +159,7 @@ class PhysicalDiagnostics:
         result = {"physical/transitions": n, "physical/completed_episodes": completed,
                   "physical/navigation/starts": starts}
         result["physical/navigation/hover_seconds_max"] = values["peak/hover_seconds"]
+        result["physical/disturbance/wind_speed_max"] = values["peak/wind_speed"]
         result["physical/system_reward/mean"] = values["system_reward"] / n
         result["physical/system_reward/reconstruction_error_max"] = values["peak/system_error"]
         payouts = int(values["bonus_count"])

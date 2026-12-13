@@ -92,7 +92,29 @@ def restore_phase4c(source):
     return source
 
 
+def restore_navigation_baseline(source):
+    """Reverse only the shared wind hooks before checking the historical task classes."""
+    edits = (
+        ("    wind: WindConfig = WindConfig()\n", ""),
+        ("        self.wind_state = WindState(self.wind_vel, cfg.wind, self.step_dt)\n", ""),
+        ("        self.wind_state.advance()", "        # Still air leaves velocity-dependent body drag active."),
+        ("normal_(0.0, self.cfg.wind.force_observation_std)", "normal_(0.0, 0.003)"),
+        ("        reset_wind(self, env_ids, default_root_state)",
+         """        # Reset only the selected rows in still air.
+        self.wind_vel[env_ids] = 0.0
+        self.external_forces[env_ids, :] = 0.0"""),
+    )
+    for current, previous in edits:
+        assert source.count(current) == 1, current
+        source = source.replace(current, previous)
+    return source
+
+
 def class_fingerprints(source):
+    return baseline_fingerprints(restore_navigation_baseline(source))
+
+
+def baseline_fingerprints(source):
     # Undo only the scenario field and its pre-construction altitude check.
     for line in ("    scenario: ScenarioConfig = ScenarioConfig()\n",
                  "        cfg.scenario.validate_altitudes(cfg.control)\n"):
@@ -142,12 +164,15 @@ def test_preserved_task_classes_and_configuration(task):
     ("self.c_tf = 0.006", "self.c_tf = 0.005"),
     ("self.w_coefficient = 0.01", "self.w_coefficient = 0.0"),
     ("normal_(0.0, 0.003)", "normal_(0.0, 0.0)"),
+    ("self.external_forces + noise", "self.external_forces"),
     ("wind_vec_b = quat_apply_inverse", "self.wind_vel.fill_(1.)\n        wind_vec_b = quat_apply_inverse"),
 ])
 def test_motor_vectorization_exception_keeps_other_source_protections(task, before, after):
     source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
+    # Exercise the original literal noise mutation after restoring the exact wind edits.
+    source = restore_navigation_baseline(source)
     assert before in source
-    assert class_fingerprints(source.replace(before, after)) != class_fingerprints(source)
+    assert baseline_fingerprints(source.replace(before, after)) != baseline_fingerprints(source)
 
 
 @pytest.mark.parametrize("task", ["SARL", "MARL"])
@@ -156,6 +181,9 @@ def test_motor_vectorization_exception_keeps_other_source_protections(task, befo
     ("_episode.clear_history(self, env_ids)", "_episode.clear_history(self, slice(None))"),
     ("_episode.place_scenario(self, env_ids,", "_episode.place_scenario(self, slice(None),"),
     ("cfg.scenario.validate_altitudes(cfg.control)", "cfg.scenario.validate_altitudes(other)"),
+    ("normal_(0.0, self.cfg.wind.force_observation_std)", "normal_(0.0, 0.0)"),
+    ("reset_wind(self, env_ids,", "reset_wind(self, slice(None),"),
+    ("self.wind_state.advance()", "self.wind_state.advance()\n        self.wind_state.advance()"),
     ("self.episode_length_buf >= self.max_episode_length", "self.episode_length_buf > self.max_episode_length"),
     ("_episode.reference_first_command(self)", "_episode.reference_first_command(self.Forces.zero_())"),
     ("self.last_pos.copy_", "self.last_pos.add_"),

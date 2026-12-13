@@ -14,9 +14,10 @@ from .ppo import PPOConfig
 from .tasks._actuation import ControlLimits
 from .tasks._navigation import GoalConfig, RewardConfig
 from .tasks._scenario import ScenarioConfig
+from .tasks._wind import WindConfig
 
 
-SECTIONS = ("task", "runtime", "networks", "learners", "control", "scenario", "goal", "rewards")
+SECTIONS = ("task", "runtime", "networks", "learners", "control", "scenario", "wind", "goal", "rewards")
 
 
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
@@ -121,6 +122,10 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     scenario = ScenarioConfig(**supplied)
     scenario.validate_altitudes(ControlLimits(**resolved["control"]))
     resolved["scenario"] = scenario.to_dict()
+    supplied = _object(document.get("wind", {}), (f.name for f in fields(WindConfig)), "wind")
+    if any(value is None for value in supplied.values()):
+        raise ValueError("wind fields cannot be null")
+    resolved["wind"] = WindConfig(**supplied).to_dict()
     for section, base in (("networks", network_defaults), ("learners", learner_defaults)):
         supplied = _object(document.get(section, {}), base, section)
         resolved[section] = {}

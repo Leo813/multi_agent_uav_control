@@ -52,7 +52,15 @@ All keys below have prefix `physical/`. Norms are Euclidean.
 | `control/<kind>_motor_change_abs_mean`, `_max` | Absolute change from the previous **applied** force to this request or application (N per control step). Excludes first steps. |
 | `control/bounded_fraction` | Fraction of all physical transitions where at least one rotor force was changed by bounding. |
 | `control/gyro_roll_mean`, `control/gyro_pitch_mean`, `control/gyro_norm_mean` | Signed mean x and y compensation and mean planar norm in body coordinates (N·m) before bounding. Zero for SARL. |
-| `disturbance/wind_speed_mean`, `disturbance/external_force_norm_mean` | World wind speed (m/s) and body drag norm (N) used for the step before integration. The extra observation noise is excluded. |
+| `disturbance/wind_speed_mean`, `disturbance/wind_speed_max` | Mean and maximum actual world wind speed (m/s) over all rows and control steps. |
+| `disturbance/mean_wind_norm_mean` | Mean magnitude of the assigned episode vectors (m/s). Opposing directions do not cancel. |
+| `disturbance/fluctuation_norm_mean` | Mean magnitude of the Gaussian deviation from each assigned vector (m/s). Zero in constant and still air. |
+| `disturbance/external_force_norm_mean` | Mean applied body drag norm (N), excluding thrust and force observation noise. |
+
+Disturbance metrics use the [wind and drag held during each control interval](isaaclab-integration.md#wind-and-force-timing).
+They include terminal intervals before reset. The new reset reading contributes
+no extra transition. Average vector magnitudes generally do not add up to
+the average actual wind speed.
 
 ### Termination reasons
 
