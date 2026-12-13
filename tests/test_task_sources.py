@@ -111,6 +111,13 @@ def restore_navigation_baseline(source):
 
 
 def class_fingerprints(source):
+    if "class QuadcopterEnvSARL(" in source:
+        logging = '''        if cfg.rewards.profile == "refined":
+            for key in ("time_penalty", "failure_penalty"):
+                self._episode_sums[key] = torch.zeros(self.num_envs, device=self.device)
+'''
+        assert source.count(logging) == 1
+        source = source.replace(logging, "")
     return baseline_fingerprints(restore_navigation_baseline(source))
 
 
@@ -200,6 +207,72 @@ def test_phase4_rejects_changes_to_exact_exceptions(task, before, after):
         class_fingerprints(source.replace(before, after))
 
 
+def restore_legacy_navigation(source):
+    """Undo only the approved profile changes before checking the original hash."""
+    def restore(current, previous=""):
+        nonlocal source
+        assert source.count(current) == 1, current
+        source = source.replace(current, previous)
+
+    restore('''        if field.type in (bool, str):
+''',
+            '''        if field.type is bool:
+''')
+    restore('''    distance_offset: float | None = None
+    progress: float | None = None
+''',
+            '''    distance_offset: float = 2.0
+    progress: float = 0.8
+''')
+    restore('''    profile: str = "legacy"
+    time_penalty: float | None = None
+    failure_penalty: float | None = None
+''')
+    restore('''        if self.profile not in ("legacy", "refined"):
+            raise ValueError("rewards.profile must be legacy or refined")
+        refined = self.profile == "refined"
+        defaults = dict(distance_offset=0.0 if refined else 2.0, progress=10.0 if refined else 0.8,
+                        time_penalty=-1.0 if refined else 0.0, failure_penalty=-100.0 if refined else 0.0)
+        for name, value in defaults.items():
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, value)
+''')
+    restore('''        if not refined and (self.time_penalty or self.failure_penalty):
+            raise ValueError("nonzero rewards.time_penalty and failure_penalty require the refined profile")
+        if self.time_penalty > 0 or self.failure_penalty > 0:
+            raise ValueError("rewards time and failure penalties must be nonpositive")
+''')
+    restore('''    task.physical_failure = failure
+''')
+    restore('''    refined = cfg.profile == "refined"
+    if refined:
+        # Evaluate the origin with the same dtype and device arithmetic as the distance.
+        offset = cfg.distance_offset
+        origin = torch.tanh(cfg.distance_factor * torch.full_like(distance, -offset)) if offset else 0.0
+        mapped = origin - torch.tanh(cfg.distance_factor * (distance - offset))
+    else:
+        mapped = 1 - torch.tanh(cfg.distance_factor * (distance - cfg.distance_offset))
+    terms = {
+''',
+            '''    mapped = 1 - torch.tanh(cfg.distance_factor * (distance - cfg.distance_offset))
+    return {
+''')
+    restore('''        "encouraging": cfg.progress * (previous - distance) if refined else cfg.progress * (previous - distance) * dt,
+''',
+            '''        "encouraging": cfg.progress * (previous - distance) * dt,
+''')
+    restore('''    if refined:
+        terms["time_penalty"] = torch.full_like(distance, cfg.time_penalty * dt)
+        terms["failure_penalty"] = task.physical_failure * cfg.failure_penalty
+    return terms
+''')
+    restore('''    if "time_penalty" in terms:
+        translation["time_penalty"] = yaw["time_penalty"] = terms["time_penalty"]
+        translation["failure_penalty"] = yaw["failure_penalty"] = terms["failure_penalty"] * 0.5
+''')
+    return source
+
+
 def test_phase4_shared_episode_code_is_pinned():
     source = (TASK_DIR / "_episode.py").read_text(encoding="utf-8")
     configurable = '''    """Assign only the resetting clones, leaving orientation and velocity intact."""
@@ -228,6 +301,7 @@ def test_phase4_shared_episode_code_is_pinned():
     original = restore_actuation(actuation)
     assert hashlib.sha256(original.encode()).hexdigest() == "7a36de30f4436db14eaecbe8754d0c4138a67d4addae1fec8089c04ff37ac14f"
     navigation = (TASK_DIR / "_navigation.py").read_text(encoding="utf-8")
+    navigation = restore_legacy_navigation(navigation)
     assert hashlib.sha256(navigation.encode()).hexdigest() == "c402e594d9311ac5e1212c4f44be4fe6481a462e6cc98f39e7cd7e651aaf5476"
 
 

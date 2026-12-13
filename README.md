@@ -186,7 +186,10 @@ zero. Both tasks apply [bounded rotor commands](docs/isaaclab-integration.md#con
 and terminate on infeasible requests. Fresh native policies start with
 Gaussian log standard deviation −1. For equal-transition comparisons use
 `physical/system_reward/mean` and `physical/system_reward/episode_return_mean`.
-Summing MARL learner returns would count distance and progress twice.
+Summing MARL learner returns counts shared terms twice. Rewards default to
+`legacy`. To opt in, pass a JSON file containing `{"rewards":{"profile":"refined"}}`
+via `--config`. Compare [profiles](docs/training-workflow.md#goal-and-reward-settings)
+using success, occupancy, dwell time and distance.
 At 512 environments, 80 SARL updates or 120 MARL updates each collect 983,040
 system transitions with the default horizons.
 

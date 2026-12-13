@@ -9,7 +9,7 @@ import torch
 def _validate_numbers(config, section):
     for field in fields(config):
         value = getattr(config, field.name)
-        if field.type is bool:
+        if field.type in (bool, str):
             continue
         if type(value) not in (int, float) or not abs(value) <= torch.finfo(torch.float32).max:
             raise ValueError(f"{section}.{field.name} must be a finite float32 number")
@@ -42,15 +42,30 @@ class GoalConfig:
 class RewardConfig:
     distance_reward_scale: float = 20.0
     distance_factor: float = 0.75
-    distance_offset: float = 2.0
-    progress: float = 0.8
+    distance_offset: float | None = None
+    progress: float | None = None
     linear_velocity: float = -0.05
     angular_velocity: float = -0.01
     thrust_smoothing: float = -1.5
     moment_smoothing: float = -1.5
+    profile: str = "legacy"
+    time_penalty: float | None = None
+    failure_penalty: float | None = None
 
     def __post_init__(self):
+        if self.profile not in ("legacy", "refined"):
+            raise ValueError("rewards.profile must be legacy or refined")
+        refined = self.profile == "refined"
+        defaults = dict(distance_offset=0.0 if refined else 2.0, progress=10.0 if refined else 0.8,
+                        time_penalty=-1.0 if refined else 0.0, failure_penalty=-100.0 if refined else 0.0)
+        for name, value in defaults.items():
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, value)
         _validate_numbers(self, "rewards")
+        if not refined and (self.time_penalty or self.failure_penalty):
+            raise ValueError("nonzero rewards.time_penalty and failure_penalty require the refined profile")
+        if self.time_penalty > 0 or self.failure_penalty > 0:
+            raise ValueError("rewards time and failure penalties must be nonpositive")
         if self.distance_factor <= 0 or min(self.distance_reward_scale, self.distance_offset, self.progress) < 0:
             raise ValueError("rewards requires a positive distance factor and nonnegative scales and offset")
         if max(self.linear_velocity, self.angular_velocity, self.thrust_smoothing, self.moment_smoothing) > 0:
@@ -67,6 +82,7 @@ def advance(task, timeout):
 
     reasons = task.actuators.failure_reasons(position[:, 2])
     failure = torch.stack(tuple(reasons.values())).any(dim=0)
+    task.physical_failure = failure
     success = threshold & ~failure
     task.bonus = success * task.cfg.goal.bonus
     terminated = failure | success
@@ -82,16 +98,27 @@ def components(task):
     data = task._robot.data
     distance = task.goal_distance
     previous = torch.linalg.vector_norm(task._desired_pos_w - task.last_pos, dim=1)
-    mapped = 1 - torch.tanh(cfg.distance_factor * (distance - cfg.distance_offset))
-    return {
+    refined = cfg.profile == "refined"
+    if refined:
+        # Evaluate the origin with the same dtype and device arithmetic as the distance.
+        offset = cfg.distance_offset
+        origin = torch.tanh(cfg.distance_factor * torch.full_like(distance, -offset)) if offset else 0.0
+        mapped = origin - torch.tanh(cfg.distance_factor * (distance - offset))
+    else:
+        mapped = 1 - torch.tanh(cfg.distance_factor * (distance - cfg.distance_offset))
+    terms = {
         "lin_vel": data.root_com_lin_vel_b.square().sum(dim=1) * cfg.linear_velocity * dt,
         "ang_vel": data.root_com_ang_vel_b.square().sum(dim=1) * cfg.angular_velocity * dt,
         "distance_to_goal": mapped * cfg.distance_reward_scale * dt,
-        "encouraging": cfg.progress * (previous - distance) * dt,
+        "encouraging": cfg.progress * (previous - distance) if refined else cfg.progress * (previous - distance) * dt,
         "thrust_smoothing": cfg.thrust_smoothing * (task._thrust[:, 0, 2] - task.last_thrust).square() * dt,
         "moment_smoothing": cfg.moment_smoothing * (task._moment[:, 0] - task.last_moment).square().sum(dim=1) * dt,
         "goal": task.bonus,
     }
+    if refined:
+        terms["time_penalty"] = torch.full_like(distance, cfg.time_penalty * dt)
+        terms["failure_penalty"] = task.physical_failure * cfg.failure_penalty
+    return terms
 
 
 def split_rewards(terms):
@@ -100,4 +127,7 @@ def split_rewards(terms):
     translation = dict(lin_vel=terms["lin_vel"], ang_vel=terms["ang_vel"], **shared, goal=half)
     yaw = dict(**shared, thrust_smoothing=terms["thrust_smoothing"],
                moment_smoothing=terms["moment_smoothing"], goal=half)
+    if "time_penalty" in terms:
+        translation["time_penalty"] = yaw["time_penalty"] = terms["time_penalty"]
+        translation["failure_penalty"] = yaw["failure_penalty"] = terms["failure_penalty"] * 0.5
     return translation, yaw

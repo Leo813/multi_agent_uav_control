@@ -129,13 +129,15 @@ class PhysicalDiagnostics:
                 self._add(prefix + "/episode_return_mean", running[:, i] * done)
 
     def _measure_system(self, terms, rewards, done):
-        # Use raw totals and independently verify them against the seven unique terms.
+        # Use raw totals and independently verify them against the unique terms.
         if "policy" in rewards:
             system = rewards["policy"][1].double()
         else:
             shared, yaw = rewards["Yaw"]
             system = (rewards["Translation"][1].double() + yaw.double()
                       - shared["distance_to_goal"].double() - shared["encouraging"].double())
+            if "time_penalty" in shared:
+                system = system - shared["time_penalty"].double()
         reconstructed = torch.stack(tuple(terms.values())).sum(dim=0, dtype=torch.float64)
         self._peak("system_error", (system - reconstructed).abs())
         self.system_return.add_(system)

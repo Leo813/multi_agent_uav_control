@@ -92,13 +92,18 @@ terms appear once in each agent's own return. Only reset rows are cleared.
 All outputs are in reward units.
 
 For the current tasks, h = 0.02 s, D is goal distance (m), Dprev uses the
-task's stored previous position. Values below use the shared defaults.
+task's stored previous position. Let S, f and c denote `distance_reward_scale`,
+`distance_factor` and `distance_offset`. Legacy uses S h (1 − tanh(f (D − c))).
+Refined uses S h (tanh(−f c) − tanh(f (D − c))), zero at the goal and
+nonpositive elsewhere. The table uses the [profile defaults](training-workflow.md#goal-and-reward-settings).
 SARL's `policy` receives every term. The last column specifies MARL recipients.
 
 | Term | Weighted contribution per step | MARL |
 | --- | --- | --- |
-| `distance_to_goal` | `20 h (1 − tanh(0.75 (D − 2)))` | Both |
-| `encouraging` | `0.8 h (Dprev − D)`, positive on approach and negative on retreat | Both |
+| `distance_to_goal` | Legacy `20 h (1 − tanh(0.75 (D − 2)))`, refined `−20 h tanh(0.75 D)` | Both |
+| `encouraging` | Legacy `0.8 h (Dprev − D)`, refined `10 (Dprev − D)` | Both |
+| `time_penalty` | Refined only, `−1 h` on every step | Both |
+| `failure_penalty` | Refined only, once on physical failure, −100 for SARL or −50 per MARL agent | Both |
 | `goal` | Once on successful termination, 200 for SARL or 100 per MARL agent. No h factor. | Both |
 | `lin_vel` | `−0.05 h` times squared body linear speed (m²/s²) | Translation |
 | `ang_vel` | `−0.01 h` times squared body angular speed (rad²/s²) | Translation |
@@ -113,11 +118,13 @@ step two they compare consecutive **requested** commands from that episode.
 The legacy CSV command traces also represent requests.
 
 `physical/system_reward/mean` averages the raw SARL reward or the sum of
-MARL rewards minus one copy of distance and progress per UAV transition.
+MARL rewards minus one copy of distance, progress and (for refined) time per UAV transition.
 `physical/system_reward/episode_return_mean` averages undiscounted totals
 over completed UAV episodes. `physical/system_reward/reconstruction_error_max`
-checks the largest absolute step difference against the seven unique weighted
-terms, including the full bonus. This reporting metric never enters optimization.
+checks the largest absolute step difference against all unique weighted
+terms, including the full terminal amounts. This reporting metric never enters
+optimization. Returns differ in meaning across profiles. Use physical outcomes
+and equal transition budgets to compare them.
 
 These summaries cannot establish measured rotor response, continuous-time
 extrema, dynamic equilibrium or curriculum performance.

@@ -115,6 +115,8 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     resolved = {"task": task, "runtime": runtime}
     for section, schema in (("control", ControlLimits), ("goal", GoalConfig), ("rewards", RewardConfig)):
         supplied = _object(document.get(section, {}), (f.name for f in fields(schema)), section)
+        if section == "rewards" and any(value is None for value in supplied.values()):
+            raise ValueError("rewards fields cannot be null")
         resolved[section] = asdict(schema(**supplied))
     supplied = _object(document.get("scenario", {}), (f.name for f in fields(ScenarioConfig)), "scenario")
     if any(value is None for value in supplied.values()):

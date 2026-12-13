@@ -233,12 +233,22 @@ Both tasks accept the same optional top-level objects. These are the defaults.
     "terminate_on_success": true
   },
   "rewards": {
+    "profile": "legacy", "time_penalty": 0.0, "failure_penalty": 0.0,
     "distance_reward_scale": 20.0, "distance_factor": 0.75, "distance_offset": 2.0,
     "progress": 0.8, "linear_velocity": -0.05, "angular_velocity": -0.01,
     "thrust_smoothing": -1.5, "moment_smoothing": -1.5
   }
 }
 ```
+
+Omitting `profile` selects `legacy`. Use `{"rewards":{"profile":"refined"}}`
+to select the zero-at-goal distance penalty and change four defaults.
+The distance offset becomes 0 m and progress pays 10 per metre of approach
+without a timestep factor. Legacy progress multiplies the distance change by
+0.8 **and** the control interval. Refined adds `time_penalty` (−1 per second)
+and `failure_penalty` (−100 once per physical failure). Both must be zero
+for legacy. Explicit values override profile defaults, so remove old overrides
+when switching profiles. JSON nulls are invalid.
 
 Radius (m), dwell time (s) and distance factor (1/m) must be positive.
 Distance offset (m), scale, progress weight and total raw bonus are

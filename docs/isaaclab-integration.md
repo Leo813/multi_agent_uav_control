@@ -176,7 +176,10 @@ This tests occupancy alone, without velocity or attitude conditions.
 At the threshold, a physical violation takes priority and suppresses the
 bonus. Otherwise the episode terminates successfully and pays 200 once
 (100 to each MARL agent). Timeouts retain their independent truncation flag,
-including at success. Both tasks use the same distance curve centered at 2 m.
+including at success. Both tasks default to the legacy distance curve
+centered at 2 m. The refined profile uses the same physical termination
+mask to penalize failure once, including when it coincides with timeout
+or the goal threshold. A timeout alone incurs no failure penalty.
 See [configuration](training-workflow.md#goal-and-reward-settings) and
 [system reward](physical-diagnostics.md#reward-components). Older checkpoints
 load under the current semantics. Compare task hashes and saved settings.
