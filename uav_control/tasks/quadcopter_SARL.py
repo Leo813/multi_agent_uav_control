@@ -18,6 +18,8 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
+from . import _episode, _navigation
+from ._actuation import Actuators, ControlLimits, bounded_vector
 from ._compat import quat_apply_inverse
 from .telemetry import write_legacy_csv
 ##
@@ -26,9 +28,7 @@ from .telemetry import write_legacy_csv
 from isaaclab_assets import CRAZYFLIE_CFG  # isort: skip
 from isaaclab.markers import CUBOID_MARKER_CFG  # isort: skip
 
-import numpy as np
 from math import pi
-from isaaclab.utils.math import matrix_from_quat
 
 
 class QuadcopterEnvWindow(BaseEnvWindow):
@@ -61,6 +61,7 @@ class QuadcopterEnvCfgSARL(DirectRLEnvCfg):
     observation_space = 15
     state_space = 0
     debug_vis = True
+    randomize_initial_age: bool = False
     legacy_telemetry_dir: str | None = None  # Opt-in output; no telemetry during normal training.
 
     ui_window_class_type = QuadcopterEnvWindow
@@ -96,14 +97,10 @@ class QuadcopterEnvCfgSARL(DirectRLEnvCfg):
 
     # robot
     robot: ArticulationCfg = CRAZYFLIE_CFG.replace(prim_path="/World/envs/env_.*/Robot")
-    thrust_to_weight = 1.9
-    moment_scale = 0.01
+    control: ControlLimits = ControlLimits()
 
-    # reward scales
-    lin_vel_reward_scale = -0.05
-    ang_vel_reward_scale = -0.01
-    distance_to_goal_reward_scale = 20.0
-    encouraging_scale = 0.8
+    goal: _navigation.GoalConfig = _navigation.GoalConfig()
+    rewards: _navigation.RewardConfig = _navigation.RewardConfig()
 
 
 class QuadcopterEnvSARL(DirectRLEnv):
@@ -111,6 +108,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
 
     def __init__(self, cfg: QuadcopterEnvCfgSARL, render_mode: str | None = None, **kwargs):
         super().__init__(cfg, render_mode, **kwargs)
+        self._randomize_initial_age = cfg.randomize_initial_age
 
         # Total thrust and moment applied to the base of the quadcopter
         self._actions = torch.zeros(self.num_envs, gym.spaces.flatdim(self.single_action_space), device=self.device)
@@ -145,19 +143,11 @@ class QuadcopterEnvSARL(DirectRLEnv):
         # add handle for debug visualization (this is set to a valid handle inside set_debug_vis)
         self.set_debug_vis(self.cfg.debug_vis)
 
-        ### fdcl
-        self.e1 = torch.zeros(self.num_envs, 3, device=self.device)
-        self.e2 = torch.zeros(self.num_envs, 3, device=self.device)
-        self.e3 = torch.zeros(self.num_envs, 3, device=self.device)
-
-        self.o_b1 = torch.zeros(self.num_envs, 1, 3, device=self.device)
-        self.o_b2 = torch.zeros(self.num_envs, 1, 3, device=self.device)
 
         # wind drag
         self.wind_vel = torch.zeros(self.num_envs, 3, device=self.device)
         self.w_coefficient = 0.01
         self.external_forces = torch.zeros(self.num_envs, 3, device=self.device)
-        self.gauss_wind_seed = torch.zeros(self.num_envs, 3, device=self.device)
 
         # last step position
         self.last_pos = torch.zeros(self.num_envs, 3, device=self.device)
@@ -169,9 +159,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
         self.last_forces = torch.zeros(self.num_envs, 4, device=self.device)
         # T1 ~ T4
         self.Forces = torch.zeros(self.num_envs, 4, device=self.device)
-        self.Forces += 0.07
-        self.f_check = torch.zeros(self.num_envs, device=self.device)
-        self.f_check += 10.0
+        self.actuators = Actuators(self.Forces, self.cfg.control, self.step_dt)
 
         self.d = 0.05
         self.c_tf = 0.006
@@ -182,13 +170,10 @@ class QuadcopterEnvSARL(DirectRLEnv):
         self.M = torch.tensor(self.forces_to_fM, device=self.device)
         self.fM_to_forces = torch.linalg.inv(self.M)
 
-        # distance reward
-        self.dFactor = 0.0
-
-        # goal bonus
-        self.check = torch.zeros(self.num_envs, 1, device=self.device)
-        self.check_count = torch.zeros(self.num_envs, device=self.device)
-        self.bonus = torch.zeros(self.num_envs, 1, device=self.device)
+        self.hover_steps = self.cfg.goal.required_steps(self.step_dt)
+        self.check_count = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self.check = torch.zeros_like(self.check_count, dtype=torch.bool)
+        self.bonus = torch.zeros(self.num_envs, device=self.device)
 
         # for plotting
         self.step_count = 0
@@ -251,58 +236,29 @@ class QuadcopterEnvSARL(DirectRLEnv):
         self._terrain = self.cfg.terrain.class_type(self.cfg.terrain)
         # clone and replicate
         self.scene.clone_environments(copy_from_source=False)
+        # Replicated GPU scenes already filter by environment ID.
+        if self.device == "cpu":
+            self.scene.filter_collisions(global_prim_paths=[self.cfg.terrain.prim_path])
         # add lights
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
 
     def _pre_physics_step(self, actions: torch.Tensor):
-        self.last_pos = self._robot.data.root_link_pos_w
-
-        self.e1[:, :] = torch.tensor([1.0, 0.0, 0.0], device=self.device)
-        self.e2[:, :] = torch.tensor([0.0, 1.0, 0.0], device=self.device)
-        self.e3[:, :] = torch.tensor([0.0, 0.0, 1.0], device=self.device)
-        self.J = np.diag([0.000023951, 0.000023951, 0.000032347])  # inertia matrix of quad, [kg m2]
-
-        R = matrix_from_quat(self._robot.data.root_link_state_w[:, 3:7])
-        W = self._robot.data.root_link_state_w[:, 10:13]  # / self.W_lim ##need to change
-        # print(R[3])
-        b1, b2 = R @ self.e1.view(self.num_envs, 3, 1), R @ self.e2.view(self.num_envs, 3, 1)
-
-        self.o_b1 = torch.transpose(b1, 1, 2)
-        self.o_b2 = torch.transpose(b2, 1, 2)
-
-        self._actions = actions.clone().clamp(-1.0, 1.0)
-        # self.total_actions[:, 0] += self._actions[:, 0] * 0.5
-        # self.total_actions[:, 1] += self._actions[:, 1] * 0.1
-        # self.total_actions[:, 2] += self._actions[:, 2] * 0.1
-        # self.total_actions[:, 3] += self._actions[:, 3] * 0.05
-
-        self.last_thrust = 0.0
-        self.last_moment = 0.0
-        self.last_forces = 0.0
-        self.last_thrust += self._thrust[:, 0, 2]
-        self.last_moment += self._moment[:, 0, :]
-        self.last_forces += self.Forces
-        # print(self.last_moment[0])
-
-        self._thrust[:, 0, :2] = 0.0
-        self._thrust[:, 0, 2] = self.cfg.thrust_to_weight * self._robot_weight * (self._actions[:, 0] + 1.0) / 2.0
-        # self._thrust[:, 0, 2] = self.cfg.thrust_to_weight * self._robot_weight * (self.total_actions[:, 0] + 1.0) / 2.0
-        # self._thrust[:, 0, 2] = self._thrust[:, 0, 2].clone().clamp(0.02, 0.6)
-
-        self._moment[:, 0, :] = self.cfg.moment_scale * self._actions[:, 1:]
-        # self._moment[:, 0, :] = self.total_actions[:, 1:]
-        # self._moment[:, 0, :2] = self._moment[:, 0, :2].clone().clamp(-0.0075, 0.0075)
-        # self._moment[:, 0, 2] = self._moment[:, 0, 2].clone().clamp(-0.0018, 0.0018)
-        # print("moment")
-        # print(self._moment[0])
-
-        # plot section                                                                                                      ***
-        fM = torch.zeros(self.num_envs, 4, device=self.device)
-        fM[:, 0] = self._thrust[:, 0, 2]
-        fM[:, 1:4] = self._moment[:, 0, :]
-        # Forces = torch.zeros(self.num_envs, 4, device=self.device)
+        self.last_pos.copy_(self._robot.data.root_link_pos_w)
+        limits = self.cfg.control
+        # Keep the raw requested wrench for the existing smoothing rewards.
+        self.last_thrust = self._thrust[:, 0, 2].clone()
+        self.last_moment = self._moment[:, 0].clone()
+        self.last_forces = self.Forces.clone()
+        self._actions = actions.clamp(-1.0, 1.0)
+        collective = self._actions[:, 0]
+        self._moment[:, 0, :2] = bounded_vector(self._actions[:, 1:3], limits.roll_pitch_moment)
+        self._moment[:, 0, 2] = self._actions[:, 3] * limits.yaw_moment
+        self._thrust[:, 0, 2] = limits.thrust_to_weight * self._robot_weight * (collective + 1.0) / 2.0
+        fM = torch.cat((self._thrust[:, 0, 2:3], self._moment[:, 0]), dim=1)
         self.Forces.copy_(fM @ self.fM_to_forces.T)
+        _episode.reference_first_command(self)
+        self.actuators.constrain(self.Forces, self.M)
 
         # thrust_change = self._thrust[:, 0, 2] - self.last_thrust
         # moment_change = self._moment.squeeze() - self.last_moment
@@ -343,15 +299,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
             # print(self._thrust[0, 0, 2])
             # print(self.last_thrust[0])
 
-        # wind vec generating                                                                                               ***
-        # gauss wind
-        self.wind_vel[:, 0] = torch.normal(self.gauss_wind_seed[:, 0], 0.01)
-        self.wind_vel[:, 1] = torch.normal(self.gauss_wind_seed[:, 1], 0.01)
-        # self.wind_vel[:, 0] += torch.zeros_like(self.wind_vel[:, 0]).normal_(0.0, 0.01)
-        # self.wind_vel[:, 1] += torch.zeros_like(self.wind_vel[:, 1]).normal_(0.0, 0.01)
-        self.wind_vel[:, 2] = 0.0
-
-        # wind external forces
+        # Still air leaves velocity-dependent body drag active.
         wind_vec_b = quat_apply_inverse(self._robot.data.root_link_state_w[:, 3:7], self.wind_vel)
         self.external_forces = -1.0 * self.w_coefficient * (self._robot.data.root_com_lin_vel_b - wind_vec_b)
 
@@ -368,12 +316,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
         ###
 
     def _apply_action(self):
-        # print(self.external_forces)
-        thrust = torch.zeros(self.num_envs, 1, 3, device=self.device)
-        thrust[:, 0, 0] = self._thrust[:, 0, 0] + self.external_forces[:, 0]
-        thrust[:, 0, 1] = self._thrust[:, 0, 1] + self.external_forces[:, 1]
-        thrust[:, 0, 2] = self._thrust[:, 0, 2] + self.external_forces[:, 2]
-        self._robot.set_external_force_and_torque(thrust, self._moment, body_ids=self._body_id)
+        self.actuators.write(self._robot, self._body_id, self.external_forces)
 
     def _get_observations(self) -> dict:
         desired_pos_b, _ = subtract_frame_transforms(
@@ -390,7 +333,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
                 desired_pos_b,
                 # self.o_b1.squeeze(dim=1),
                 # self.o_b2.squeeze(dim=1),
-                # wind vel
+                # Noisy body-frame drag force
                 self.external_forces + noise,
             ],
             dim=-1,
@@ -406,67 +349,19 @@ class QuadcopterEnvSARL(DirectRLEnv):
         return observations
 
     def _get_rewards(self) -> torch.Tensor:
-        lin_vel = torch.sum(torch.square(self._robot.data.root_com_lin_vel_b), dim=1)
-        ang_vel = torch.sum(torch.square(self._robot.data.root_com_ang_vel_b), dim=1)
-        distance_to_goal = torch.linalg.norm(self._desired_pos_w - self._robot.data.root_link_pos_w, dim=1)
-        distance_to_goal_mapped = 1 - torch.tanh(self.dFactor * distance_to_goal - 2.0)
-        thrust_change = torch.square(self._thrust[:, 0, 2] - self.last_thrust)
-        moment_change = torch.sum(torch.square(self._moment.squeeze(dim=1) - self.last_moment), dim=1)
-        # print(moment_change.shape)
-        rewards = {
-            "lin_vel": lin_vel * self.cfg.lin_vel_reward_scale * self.step_dt,
-            "ang_vel": ang_vel * self.cfg.ang_vel_reward_scale * self.step_dt,
-            "distance_to_goal": distance_to_goal_mapped * self.cfg.distance_to_goal_reward_scale * self.step_dt,
-            "encouraging": self.cfg.encouraging_scale * (torch.linalg.norm(self._desired_pos_w - self.last_pos, dim=1) - distance_to_goal) * self.step_dt,
-            # "exceeding_thrust_limit1": (torch.tanh(4 * (10 * self.Forces[:, 0] + 0.5)) - 0.99) * self.step_dt * 15,
-            # "exceeding_thrust_limit2": (torch.tanh(4 * (10 * self.Forces[:, 1] + 0.5)) - 0.99) * self.step_dt * 15,
-            # "exceeding_thrust_limit3": (torch.tanh(4 * (10 * self.Forces[:, 2] + 0.5)) - 0.99) * self.step_dt * 15,
-            # "exceeding_thrust_limit4": (torch.tanh(4 * (10 * self.Forces[:, 3] + 0.5)) - 0.99) * self.step_dt * 15,
-            "thrust_smoothing": -1.5 * thrust_change * self.step_dt,
-            "moment_smoothing": -1.5 * moment_change * self.step_dt,
-            "goal": self.bonus,
-        }
-        # print(self.step_dt)
+        rewards = _navigation.components(self)
         reward = torch.sum(torch.stack(list(rewards.values())), dim=0)
         # Logging
         for key, value in rewards.items():
             self._episode_sums[key] += value
 
+        if getattr(self, "_physical_diagnostics", None) is not None:
+            self._physical_diagnostics.measure(self, rewards, {"policy": (rewards, reward)})
         return reward
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
-        time_out = self.episode_length_buf >= self.max_episode_length - 1
-
-        died = torch.logical_or(self._robot.data.root_link_pos_w[:, 2] < 0.05, self._robot.data.root_link_pos_w[:, 2] > 3.0)
-
-        died = torch.logical_or(died, self.Forces[:, 0] < 0.0)
-        died = torch.logical_or(died, self.Forces[:, 1] < 0.0)
-        died = torch.logical_or(died, self.Forces[:, 2] < 0.0)
-        died = torch.logical_or(died, self.Forces[:, 3] < 0.0)
-
-        died = torch.logical_or(died, self.Forces[:, 0] > 0.16)
-        died = torch.logical_or(died, self.Forces[:, 1] > 0.16)
-        died = torch.logical_or(died, self.Forces[:, 2] > 0.16)
-        died = torch.logical_or(died, self.Forces[:, 3] > 0.16)
-
-        distance_to_goal = torch.linalg.norm(self._desired_pos_w - self._robot.data.root_link_pos_w, dim=1)
-        self.check = torch.where(distance_to_goal < 0.25, 1.0, 0.0)  # hovering factor
-        self.check_count += self.check
-        self.bonus = torch.where(self.check_count > 300.0, 200, 0.0)
-        died = torch.logical_or(died, self.check_count > 301.0)
-        ###
-
-        forces_change = self.Forces - self.last_forces
-        forces_change[:, 0] += self.f_check
-        forces_change[:, 1] += self.f_check
-        forces_change[:, 2] += self.f_check
-        forces_change[:, 3] += self.f_check
-
-        self.f_check[:] = 0.0
-        condition = torch.logical_and(torch.sqrt(torch.square(forces_change)) < 5.0, torch.sqrt(torch.square(forces_change)) > 0.05)
-        motor = torch.where(condition, 1.0, 0.0)
-        motor_rate = torch.sum(motor, dim=1)
-        died = torch.logical_or(died, motor_rate > 1.0)
+        time_out = self.episode_length_buf >= self.max_episode_length
+        died = _navigation.advance(self, time_out)
 
         return died, time_out
 
@@ -493,9 +388,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
 
         self._robot.reset(env_ids)
         super()._reset_idx(env_ids)
-        if len(env_ids) == self.num_envs:
-            # Spread out the resets to avoid spikes in training when many environments reset at a similar time
-            self.episode_length_buf = torch.randint_like(self.episode_length_buf, high=int(self.max_episode_length))
+        _episode.initialize_age(self, env_ids)
 
         self._actions[env_ids] = 0.0
 
@@ -503,56 +396,28 @@ class QuadcopterEnvSARL(DirectRLEnv):
         # self.total_actions[env_ids] = 0.0
         # self.total_actions[env_ids, 0] = 0.2
 
-        # Sample new commands
-        self.dFactor = 0.75  # 1.25, 0.85, 0.5, ... <=> (2, 3, 5, ...)
-        self._desired_pos_w[env_ids, :2] = torch.zeros_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
-        #
-        # xp = torch.sqrt(torch.square(self._desired_pos_w[env_ids, :2]))
-        # self._desired_pos_w[env_ids, :2] *= (2 - torch.tanh(1.5 * (xp - 2.0)))
-        #
-        self._desired_pos_w[env_ids, :2] += self._terrain.env_origins[env_ids, :2]
-        self._desired_pos_w[env_ids, 2] = torch.zeros_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
-
         # Reset robot state
         joint_pos = self._robot.data.default_joint_pos[env_ids]
         joint_vel = self._robot.data.default_joint_vel[env_ids]
         default_root_state = self._robot.data.default_root_state[env_ids]
-        default_root_state[:, :3] += self._terrain.env_origins[env_ids]
+        _episode.place_scenario(self, env_ids, default_root_state)
 
-        # for testing scenario                                                                                              ***
-        # scenario 1.
-        # goal point
-        self._desired_pos_w[env_ids, 0] = -2.5 #(-5.0, 2.5) #-2.5
-        self._desired_pos_w[env_ids, 1] = -2.5 #(-4.5, 4.5) #-2.5
-        self._desired_pos_w[env_ids, 2] = 1.5
-        # starting point
-        default_root_state[:, 0] = 0.0
-        default_root_state[:, 1] = 0.0
-        default_root_state[:, 2] = 1.0
-        ###
         self._robot.write_root_link_pose_to_sim(default_root_state[:, :7], env_ids)
         self._robot.write_root_com_velocity_to_sim(default_root_state[:, 7:], env_ids)
         self._robot.write_joint_state_to_sim(joint_pos, joint_vel, None, env_ids)
 
-        # reset wind velocity
-        # 1. constant wind., same in all envs. 2. different in each env.
-        # self.wind_vel[env_ids, 0] = torch.zeros_like(self.wind_vel[env_ids, 0]).uniform_(-1.5, 1.5)
-        # self.wind_vel[env_ids, 1] = torch.zeros_like(self.wind_vel[env_ids, 1]).uniform_(-1.5, 1.5)
-        self.gauss_wind_seed[env_ids, 0] = -1.0 #torch.zeros_like(self.gauss_wind_seed[env_ids, 0]).uniform_(-1.5, 1.5)
-        self.gauss_wind_seed[env_ids, 1] = 1.0 #torch.zeros_like(self.gauss_wind_seed[env_ids, 1]).uniform_(-1.5, 1.5)
-        # self.wind_vel[env_ids, 0] = torch.zeros_like(self.wind_vel[env_ids, 0]).normal_(0.0, 1.0)  # -1.0  # m/s
-        # self.wind_vel[env_ids, 1] = torch.zeros_like(self.wind_vel[env_ids, 1]).normal_(0.0, 1.0)
-        self.wind_vel[env_ids, 2] = 0.0
+        # Reset only the selected rows in still air.
+        self.wind_vel[env_ids] = 0.0
         self.external_forces[env_ids, :] = 0.0
 
-        self.last_pos[env_ids, :] = 0.0
-        self.Forces[env_ids, :] = 0.0  # 8/05
+        _episode.clear_history(self, env_ids)
 
-        # reset goal bonus
-        self.check[env_ids] = 0.0
-        self.check_count[env_ids] = 0.0
+        self.check[env_ids] = False
+        self.check_count[env_ids] = 0
         self.bonus[env_ids] = 0.0
-        self.f_check[env_ids] = 10.0
+        self.actuators.reset(env_ids)
+        if getattr(self, "_physical_diagnostics", None) is not None:
+            self._physical_diagnostics.reset(env_ids, self._desired_pos_w[env_ids], default_root_state[:, :3])
 
         # for plotting                                                                                                      ***
         if self.cfg.legacy_telemetry_dir is not None and torch.any(env_ids == 0):

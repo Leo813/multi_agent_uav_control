@@ -7,6 +7,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from uav_control.tasks import _navigation
+from uav_control.tasks._actuation import Actuators, ControlLimits
+
 
 COUNTS = (1, 2, 8, 128, 512, 4096)
 TASK_DIR = Path(__file__).resolve().parents[1] / "uav_control/tasks"
@@ -27,7 +30,7 @@ def native_motor_math(task, device, dtype=torch.float32):
     tensor_call = setup[-2].value
     tensor_call.keywords.append(ast.keyword(arg="dtype", value=ast.Name(id="dtype", ctx=ast.Load())))
     state = SimpleNamespace(device=device)
-    namespace = {"self": state, "torch": torch, "dtype": dtype}
+    namespace = {"self": state, "torch": torch, "dtype": dtype, "_navigation": _navigation}
     exec(compile(ast.fix_missing_locations(ast.Module(body=setup, type_ignores=[])),
                  "<native motor matrix>", "exec"), namespace)
     force_nodes = [n for n in methods["_pre_physics_step"].body
@@ -70,19 +73,23 @@ def input_cases(state, count):
         yield name, torch.tensor(row, device=device, dtype=dtype).repeat(count, 1)
 
 
-def native_dones(state, method, forces, previous, f_check=0.0):
+def native_dones(state, method, forces, previous, first=False):
     """Neutralize non-motor terminations, retaining the exact native method."""
     count = len(forces)
     state.Forces = forces
     state.last_forces = previous
-    state.f_check = forces.new_full((count,), f_check)
+    state.actuators = Actuators(forces, ControlLimits(), .02)
+    state.actuators.applied.copy_(previous)
+    state.actuators.first.fill_(first)
+    state.actuators.constrain(forces, state.M)
     state.episode_length_buf = torch.zeros(count, device=forces.device, dtype=torch.long)
     state.max_episode_length = 100
     position = forces.new_tensor([0, 0, 1]).repeat(count, 1)
     state._robot = SimpleNamespace(data=SimpleNamespace(root_link_pos_w=position))
     state._desired_pos_w = position + 1
-    state.check_count = forces.new_zeros(count)
-    state.cfg = SimpleNamespace(possible_agents=("Translation", "Yaw"))
+    state.check_count = torch.zeros_like(state.episode_length_buf)
+    state.cfg = SimpleNamespace(possible_agents=("Translation", "Yaw"), goal=_navigation.GoalConfig())
+    state.hover_steps = state.cfg.goal.required_steps(.02)
     died, _ = method(state)
     return died["Translation"] if isinstance(died, dict) else died
 
@@ -124,7 +131,7 @@ def test_motor_force_equivalence_and_buffer_ownership(task, device, count, dtype
 @pytest.mark.parametrize("device", DEVICES)
 def test_motor_ordering_and_termination_away_from_roundoff(task, device):
     state, calculate, done = native_motor_math(task, device)
-    # Motor identity, negative/upper limits and two-motor change thresholds.
+    # Motor identity, common absolute limits and any single motor change.
     desired = torch.tensor([
         [0.07, 0.07, 0.07, 0.07], [-0.001, 0.07, 0.07, 0.07],
         [0.161, 0.07, 0.07, 0.07], [0.001, 0.07, 0.07, 0.07],
@@ -137,23 +144,22 @@ def test_motor_ordering_and_termination_away_from_roundoff(task, device):
     calculate(state, fM)
     new = state.Forces.clone()
     torch.testing.assert_close(new, desired, atol=1e-7, rtol=2e-6)
-    expected = torch.tensor([False, True, task == "SARL", False, False, False], device=device)
+    expected = torch.tensor([False, True, True, False, False, False], device=device)
     assert torch.equal(native_dones(state, done, new, new), expected)
-    for delta in (0, 0.049, 0.051, 4.999, 5.001):
+    for delta in (0, 0.099, 0.101, 4.999, 5.001):
         previous = old.clone()
-        previous[:, :2] -= delta
+        previous[:, 0] -= delta
         assert torch.equal(native_dones(state, done, old, previous),
                            native_dones(state, done, new, previous))
-        if delta in (0.051, 4.999):
+        if delta > 0.1:
             assert native_dones(state, done, new, previous).all()
-    # The native reset guard adds 10, excluding the first-step delta test.
-    assert torch.equal(native_dones(state, done, new, new - 0.1, f_check=10), expected)
+    assert torch.equal(native_dones(state, done, new, new - 0.15, first=True), expected)
 
 
 @pytest.mark.parametrize("task", ["SARL", "MARL"])
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("kind,threshold", [("force", 0), ("force", 0.16),
-                                           ("delta", 0.05), ("delta", -0.05),
+                                           ("delta", 0.10), ("delta", -0.10),
                                            ("delta", 5), ("delta", -5)])
 def test_near_threshold_decisions_are_confined_to_roundoff(task, device, kind, threshold):
     state, calculate, done = native_motor_math(task, device)
@@ -183,9 +189,8 @@ def test_near_threshold_decisions_are_confined_to_roundoff(task, device, kind, t
     # equality there or relax the task's thresholds. Every changed done must
     # instead be explained by a force/delta within its measured roundoff.
     sensitive = (old.abs() <= force_error)
-    if task == "SARL":
-        sensitive |= (old - 0.16).abs() <= force_error
-    sensitive |= ((old_delta - 0.05).abs() <= delta_error) | ((old_delta - 5).abs() <= delta_error)
+    sensitive |= (old - 0.16).abs() <= force_error
+    sensitive |= (old_delta - 0.10).abs() <= delta_error
     changed = native_dones(state, done, old, old_previous) != native_dones(state, done, new, new_previous)
     assert torch.all(~changed | sensitive.any(dim=1))
     for old_values, new_values in pairs:

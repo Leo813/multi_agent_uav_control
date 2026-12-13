@@ -1,0 +1,115 @@
+# Physical diagnostics for native SARL and MARL
+
+Enable with `--physical-diagnostics` or `{"runtime":{"physical_diagnostics":true}}`.
+The default is off. Use `--no-physical-diagnostics` to override JSON. Training
+reports a flat `diagnostics` object per completed update in terminal JSON and
+managed `metrics.jsonl`. Its keys are also the optional TensorBoard tags at
+cumulative system transitions. Deterministic evaluation reports one window in
+terminal JSON and `evaluation/results.json` under `result.diagnostics`. Managed
+files and TensorBoard are independent of measurement.
+
+## Sampling and episode boundaries
+
+The adapter attaches a device-side accumulator before the first reset. It
+ignores stale native extras and leaves the learning interface unchanged.
+Isaac Lab 2.2.1 determines done flags after physics, builds the physical reset
+mask, computes rewards, resets affected rows, then returns observations.
+Guarded calls in both tasks record reasons at the end of the done calculation,
+measure the transition and capture completed returns during reward calculation,
+and initialize only reset rows from the assigned world pose and goal. There are
+no additional simulation steps, observation calls or noise draws.
+
+One transition is one UAV control step (two 0.01 s physics steps). Unless
+specified otherwise, means weight each environment-step equally, including
+terminal steps. The accumulator reduces batches on device without autograd,
+then transfers summary scalars together once per window. Draining clears window
+totals and peaks. Episode minima, longest streaks and returns survive update boundaries.
+A native resume starts fresh episodes and discards unfinished diagnostic state.
+An initial reset never counts as a completion. Counts can be zero. Means and
+fractions with an empty denominator are omitted.
+
+## Physical metrics
+
+All keys below have prefix `physical/`. Norms are Euclidean.
+
+| Key | Unit and definition |
+| --- | --- |
+| `transitions`, `completed_episodes` | Window counts of system steps and rows ending an episode. MARL counts one UAV for both agents. |
+| `navigation/starts`, `navigation/initial_distance_mean` | Count of first steps and mean reset-pose distance to goal (m) for those starts. A reset at the end of a window contributes when the next action occurs. |
+| `navigation/distance_mean` | Post-physics world root-link distance to the world goal (m). |
+| `navigation/final_distance_mean`, `navigation/minimum_distance_mean` | Means over completed episodes (m). Final uses the last pre-reset position. Minimum includes the reset pose and all sampled positions through termination or timeout. |
+| `navigation/occupancy_fraction` | Fraction of transitions strictly inside the configured radius (default 0.25 m). |
+| `navigation/hover_seconds_mean`, `navigation/hover_seconds_max` | Mean and maximum current consecutive time inside the region across transitions, including zeros outside. |
+| `navigation/episode_max_hover_seconds_mean`, `navigation/episode_max_hover_seconds_max` | Mean and maximum of each completed episode's longest uninterrupted stay (s), including earlier windows. |
+| `outcome/<name>/count`, `outcome/<name>/fraction` | Exclusive counts and fractions of completed physical episodes. `physical_failure` takes priority over `success`, then `timeout_only`. Counts sum to completions. |
+| `bonus/count`, `bonus/fraction`, `bonus/amount_mean` | Nonzero payouts, fraction of all transitions paid and mean total raw bonus per payout. A configured zero bonus leaves success counts intact. |
+| `flight/altitude_mean` | World root-link z (m) after physics. |
+| `flight/linear_speed_mean`, `flight/angular_speed_mean` | Body-frame center-of-mass velocity norms after physics (m/s and rad/s). |
+| `flight/tilt_mean` | Angle between body +z and world up (rad), from acos of the clamped negative body z component of projected unit gravity after physics. |
+| `control/<kind>_thrust_mean`, `control/<kind>_moment_mean` | Mean body z thrust (N) before drag and mean torque norm (N·m). Replace `<kind>` with `requested` or `applied` throughout. |
+| `control/net_force_mean` | Mean norm of applied thrust plus drag (N). Excludes gravity, contacts and other solver forces. |
+| `control/<kind>_motor_force_mean`, `_min`, `_max` | Mean and extrema of signed rotor forces over all four motors and all transitions (N). Requests precede bounding. Applied values generate the simulator wrench. |
+| `control/<kind>_motor_change_abs_mean`, `_max` | Absolute change from the previous **applied** force to this request or application (N per control step). Excludes first steps. |
+| `control/bounded_fraction` | Fraction of all physical transitions where at least one rotor force was changed by bounding. |
+| `control/gyro_roll_mean`, `control/gyro_pitch_mean`, `control/gyro_norm_mean` | Signed mean x and y compensation and mean planar norm in body coordinates (N·m) before bounding. Zero for SARL. |
+| `disturbance/wind_speed_mean`, `disturbance/external_force_norm_mean` | World wind speed (m/s) and body drag norm (N) used for the step before integration. The extra observation noise is excluded. |
+
+### Termination reasons
+
+`physical/termination/<name>/count` counts rows matching the condition.
+`fraction` divides that count by physical completions in this window. Reasons
+can overlap, so percentages can sum to more than 100%. Only the underlying
+conditions count toward `simultaneous`. Both tasks pass their actual masks
+to diagnostics. The table shows defaults from the [control settings](training-workflow.md#control-settings).
+
+| Name | Existing condition |
+| --- | --- |
+| `minimum_altitude`, `maximum_altitude` | World z < 0.05 m or z > 3.5 m respectively. |
+| `negative_motor_force` | Any request below 0 N. With a positive configured minimum, `below_min_motor_force` reports requests below that minimum instead. |
+| `excessive_motor_force` | Any request above 0.16 N. |
+| `motor_force_change` | Any requested rotor differs from its last applied force by more than rate × control interval (0.10 N). Exempt only on the first step. |
+| `goal_occupancy` | Consecutive occupancy reaches the threshold (default 150 transitions), even if simultaneous physical failure prevents success. |
+| `timeout` | Incremented age reaches the configured maximum (1,000 control steps). Only the first reset of fresh training can opt in to [staggered ages](training-workflow.md#experiment-configuration). |
+| `simultaneous` | At least two of the above conditions, including timeout, on one transition. |
+| `terminated`, `truncated`, `both` | Native termination, timeout, and their intersection. Completions equal terminated plus truncated minus both. MARL resets when all agents terminate or all time out. These tasks share the flags. |
+
+## Reward components
+
+`reward_components/<agent>/<term>/mean` averages the actual **weighted** raw
+environment contributions per transition before learner reward scaling.
+`episode_return_mean` averages undiscounted whole-episode component sums over
+episodes ending in the window. Separate accumulators use the original term
+dictionaries directly. These are the sole MARL component accumulators. Shared
+terms appear once in each agent's own return. Only reset rows are cleared.
+All outputs are in reward units.
+
+For the current tasks, h = 0.02 s, D is goal distance (m), Dprev uses the
+task's stored previous position. Values below use the shared defaults.
+SARL's `policy` receives every term. The last column specifies MARL recipients.
+
+| Term | Weighted contribution per step | MARL |
+| --- | --- | --- |
+| `distance_to_goal` | `20 h (1 − tanh(0.75 (D − 2)))` | Both |
+| `encouraging` | `0.8 h (Dprev − D)`, positive on approach and negative on retreat | Both |
+| `goal` | Once on successful termination, 200 for SARL or 100 per MARL agent. No h factor. | Both |
+| `lin_vel` | `−0.05 h` times squared body linear speed (m²/s²) | Translation |
+| `ang_vel` | `−0.01 h` times squared body angular speed (rad²/s²) | Translation |
+| `thrust_smoothing` | `−1.5 h` times squared thrust change (N²) | Yaw |
+| `moment_smoothing` | `−1.5 h` times sum of squared moment changes ((N·m)²) | Yaw |
+
+`reward_components/<agent>/reconstruction_error_max` is the maximum absolute
+difference between the float64 sum of the recorded terms and the task's raw
+reward across all window transitions. Small rounding differences are expected.
+Both smoothing terms are zero on the first command after each reset. From
+step two they compare consecutive **requested** commands from that episode.
+The legacy CSV command traces also represent requests.
+
+`physical/system_reward/mean` averages the raw SARL reward or the sum of
+MARL rewards minus one copy of distance and progress per UAV transition.
+`physical/system_reward/episode_return_mean` averages undiscounted totals
+over completed UAV episodes. `physical/system_reward/reconstruction_error_max`
+checks the largest absolute step difference against the seven unique weighted
+terms, including the full bonus. This reporting metric never enters optimization.
+
+These summaries cannot establish measured rotor response, continuous-time
+extrema, dynamic equilibrium or curriculum performance.

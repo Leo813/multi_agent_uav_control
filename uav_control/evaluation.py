@@ -3,7 +3,7 @@
 import torch
 
 from .collection import EnvironmentSession
-from .training import episode_summary
+from .training import episode_summary, physical_summary
 
 
 @torch.no_grad()
@@ -32,7 +32,7 @@ def evaluate(learner, environment, *, max_steps: int, max_episodes: int | None =
             if max_episodes is not None and len(episodes) >= max_episodes:
                 break
         return dict(vector_steps=session.vector_steps, transitions=session.vector_steps * session.num_envs,
-                    agents=episode_summary(episodes, session.agents))
+                    agents=episode_summary(episodes, session.agents), **physical_summary(environment))
     finally:
         if session is not None:
             session.close()

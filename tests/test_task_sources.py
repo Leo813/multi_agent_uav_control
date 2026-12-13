@@ -10,6 +10,10 @@ import sys
 import pytest
 import torch
 
+from phase4a_source import restore_phase3
+from phase4b_source import restore_phase4a
+from phase4c_source import restore_actuation, restore_phase4b
+
 from uav_control.tasks import TASKS
 from uav_control.tasks._compat import quat_apply_inverse
 from uav_control.tasks.telemetry import write_legacy_csv
@@ -36,13 +40,67 @@ class WithoutTelemetry(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
+def strip_diagnostic_calls(cls):
+    """Permit exactly three guarded calls, each immediately after its native anchor."""
+    single = cls.name == "QuadcopterEnvSARL"
+    terms = ('{"policy": (rewards, reward)}' if single else
+             '{"Translation": (rewards1, reward1), "Yaw": (rewards2, reward2)}')
+    hooks = {
+        "_get_dones": ("died = torch.logical_or(died, motor_rate > 1.0)",
+                       "boundaries(self, died, time_out, motor_rate)"),
+        "_get_rewards": ("for key, value in " + ("rewards" if single else "rewards2") +
+                         ".items():\n    self._episode_sums[key] += value",
+                         f"measure(self, distance_to_goal, {terms})"),
+        "_reset_idx": ("self.f_check[env_ids] = 10.0",
+                       "reset(env_ids, self._desired_pos_w[env_ids], default_root_state[:, :3])"),
+    }
+    for method in cls.body:
+        if isinstance(method, ast.FunctionDef) and method.name in hooks:
+            anchor, call = hooks[method.name]
+            guard = 'if getattr(self, "_physical_diagnostics", None) is not None:\n'
+            expected = ast.parse(guard + "    self._physical_diagnostics." + call).body[0]
+            for i, node in enumerate(method.body):
+                if i and ast.dump(node) == ast.dump(expected) and ast.unparse(method.body[i - 1]) == anchor:
+                    del method.body[i]
+                    break
+
+
+def restore_phase4c(source):
+    """Reverse just the removed fixed-scenario draws and per-task wind means."""
+    multi = "class QuadcopterEnvMARL(" in source
+
+    def restore(current, previous):
+        nonlocal source
+        assert source.count(current) == 1, current
+        source = source.replace(current, previous)
+
+    anchor = "        self.external_forces = torch.zeros(self.num_envs, 3, device=self.device)"
+    restore(anchor, anchor + "\n        self.gauss_wind_seed = torch.zeros(self.num_envs, 3, device=self.device)")
+    restore("        # Still air leaves velocity-dependent body drag active.",
+            """        self.wind_vel[:, 0] = torch.normal(self.gauss_wind_seed[:, 0], 0.01)
+        self.wind_vel[:, 1] = torch.normal(self.gauss_wind_seed[:, 1], 0.01)"""
+            + ("" if multi else "\n        self.wind_vel[:, 2] = 0.0"))
+    restore("        # Reset robot state\n        joint_pos =",
+            """        # Preserve the historical discarded goal draws and their RNG order.
+        torch.empty_like(self._desired_pos_w[env_ids, :2]).uniform_(-5.0, 5.0)
+        torch.empty_like(self._desired_pos_w[env_ids, 2]).uniform_(0.5, 1.5)
+        joint_pos =""")
+    x, y = (0.0, 0.0) if multi else (-1.0, 1.0)
+    restore("        # Reset only the selected rows in still air.",
+            f"""        self.gauss_wind_seed[env_ids, 0] = {x}
+        self.gauss_wind_seed[env_ids, 1] = {y}""")
+    return source
+
+
 def class_fingerprints(source):
+    source = restore_phase3(restore_phase4a(restore_phase4b(restore_phase4c(source))))
     tree = WithoutTelemetry().visit(ast.parse(source, feature_version=(3, 10)))
-    # Restore only the exact approved statement in the two task methods before
-    # comparing with the unchanged upstream fingerprints. All surrounding code,
+    # Normalize only the guarded calls and the exact vectorized statement
+    # before checking unchanged upstream fingerprints. All surrounding code,
     # including the matrix and termination conditions, remains protected.
     for cls in tree.body:
         if isinstance(cls, ast.ClassDef) and cls.name in ("QuadcopterEnvSARL", "QuadcopterEnvMARL"):
+            strip_diagnostic_calls(cls)
             method = next(n for n in cls.body if isinstance(n, ast.FunctionDef)
                           and n.name == "_pre_physics_step")
             for index, node in enumerate(method.body):
@@ -74,14 +132,59 @@ def test_preserved_task_classes_and_configuration(task):
 
 @pytest.mark.parametrize("task", ["SARL", "MARL"])
 @pytest.mark.parametrize("before,after", [
-    ("fM @ self.fM_to_forces.T", "fM @ self.fM_to_forces"),
     ("self.d = 0.05", "self.d = 0.06"),
-    ("self.Forces[:, 0] < 0.0", "self.Forces[:, 0] < -0.01"),
+    ("self.Forces.copy_(fM", "self.Forces.zero_()\n        self.Forces.copy_(fM"),
+    ("self.c_tf = 0.006", "self.c_tf = 0.005"),
+    ("self.w_coefficient = 0.01", "self.w_coefficient = 0.0"),
+    ("normal_(0.0, 0.003)", "normal_(0.0, 0.0)"),
+    ("wind_vec_b = quat_apply_inverse", "self.wind_vel.fill_(1.)\n        wind_vec_b = quat_apply_inverse"),
 ])
 def test_motor_vectorization_exception_keeps_other_source_protections(task, before, after):
     source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
     assert before in source
     assert class_fingerprints(source.replace(before, after)) != class_fingerprints(source)
+
+
+@pytest.mark.parametrize("task", ["SARL", "MARL"])
+@pytest.mark.parametrize("before,after", [
+    ("fM @ self.fM_to_forces.T", "fM @ self.fM_to_forces"),
+    ("_episode.clear_history(self, env_ids)", "_episode.clear_history(self, slice(None))"),
+    ("self.episode_length_buf >= self.max_episode_length", "self.episode_length_buf > self.max_episode_length"),
+    ("_episode.reference_first_command(self)", "_episode.reference_first_command(self.Forces.zero_())"),
+    ("self.last_pos.copy_", "self.last_pos.add_"),
+    ("_navigation.advance(self, time_out)", "_navigation.advance(self, ~time_out)"),
+    ("_navigation.components(self)", "_navigation.components(other)"),
+    ("self.check_count[env_ids] = 0", "self.check_count[:] = 0"),
+    ("self.actuators.constrain(self.Forces, self.M)", "self.actuators.constrain(self.Forces.zero_(), self.M)"),
+    ("self.actuators.write(", "self.actuators.write_invalid("),
+])
+def test_phase4_rejects_changes_to_exact_exceptions(task, before, after):
+    source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
+    assert before in source
+    with pytest.raises(AssertionError):
+        class_fingerprints(source.replace(before, after))
+
+
+def test_phase4_shared_episode_code_is_pinned():
+    source = (TASK_DIR / "_episode.py").read_text(encoding="utf-8")
+    baseline = """    # Fixed goal one metre along local +x, at the launch altitude.
+    task._desired_pos_w[ids] = root[:, :3]
+    task._desired_pos_w[ids, 0] += 1.0"""
+    assert source.count(baseline) == 1
+    source = source.replace(baseline, """    goal = origins.clone()
+    goal[:, :2] -= 2.5
+    goal[:, 2] += 1.5
+    task._desired_pos_w[ids] = goal""")
+    original = source.replace("task.actuators.first", "task.f_check != 0").replace(
+        "The actuator mask", "The native motor guard").replace(
+        "Establish the smoothing reference before the first allocation is applied.",
+        "Establish the reference before _get_dones consumes the first-step guard.")
+    assert hashlib.sha256(original.encode()).hexdigest() == "b4363b2d9bc30f14ebda40041fe2e250d630a3f60d0ebd29c2a1fafeeffe15ee"
+    actuation = (TASK_DIR / "_actuation.py").read_text(encoding="utf-8")
+    original = restore_actuation(actuation)
+    assert hashlib.sha256(original.encode()).hexdigest() == "7a36de30f4436db14eaecbe8754d0c4138a67d4addae1fec8089c04ff37ac14f"
+    navigation = (TASK_DIR / "_navigation.py").read_text(encoding="utf-8")
+    assert hashlib.sha256(navigation.encode()).hexdigest() == "c402e594d9311ac5e1212c4f44be4fe6481a462e6cc98f39e7cd7e651aaf5476"
 
 
 @pytest.mark.parametrize("shape", [(1,), (8,), (2, 3)])
