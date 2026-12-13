@@ -19,6 +19,7 @@ from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
 from . import _episode, _navigation
+from ._scenario import ScenarioConfig
 from ._actuation import Actuators, ControlLimits, decoupled_moments
 from ._compat import quat_apply_inverse
 from .telemetry import write_legacy_csv
@@ -109,6 +110,7 @@ class QuadcopterEnvCfgMARL(DirectMARLEnvCfg):
     # robot
     robot: ArticulationCfg = CRAZYFLIE_CFG.replace(prim_path="/World/envs/env_.*/Robot")
     control: ControlLimits = ControlLimits()
+    scenario: ScenarioConfig = ScenarioConfig()
 
     goal: _navigation.GoalConfig = _navigation.GoalConfig()
     rewards: _navigation.RewardConfig = _navigation.RewardConfig()
@@ -147,6 +149,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
     cfg: QuadcopterEnvCfgMARL
 
     def __init__(self, cfg: QuadcopterEnvCfgMARL, render_mode: str | None = None, **kwargs):
+        cfg.scenario.validate_altitudes(cfg.control)
         super().__init__(cfg, render_mode, **kwargs)
         self._randomize_initial_age = cfg.randomize_initial_age
 

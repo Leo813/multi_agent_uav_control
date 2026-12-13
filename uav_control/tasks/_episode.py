@@ -11,13 +11,9 @@ def initialize_age(task, ids):
 
 
 def place_scenario(task, ids, root):
-    """Translate the fixed local scenario into each clone's world frame."""
+    """Assign only the resetting clones, leaving orientation and velocity intact."""
     origins = task.scene.env_origins[ids]
-    root[:, :3] = origins
-    root[:, 2] += 1.0
-    # Fixed goal one metre along local +x, at the launch altitude.
-    task._desired_pos_w[ids] = root[:, :3]
-    task._desired_pos_w[ids, 0] += 1.0
+    task._desired_pos_w[ids] = task.cfg.scenario.place(origins, root[:, :3])
 
 
 def clear_history(task, ids):

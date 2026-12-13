@@ -11,7 +11,7 @@ The native launcher accepts `--config experiment.json`. Fresh-run precedence is
 existing defaults, then JSON, then **explicit** CLI runtime options (including
 options equal to their defaults). `--task SARL|MARL` remains required. The
 optional top-level JSON fields are `task` (must match CLI), `runtime`, `control`,
-`goal`, `rewards`, `networks`, and `learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
+`scenario`, `goal`, `rewards`, `networks`, and `learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
 values, and incompatible task configurations are rejected before AppLauncher
 starts the simulator. Relative config, output, and checkpoint paths use the
 working directory, not the JSON file's directory.
@@ -112,6 +112,51 @@ model yaw inertia. Reuse the originating experiment JSON for custom physical
 settings on resume or evaluation. The learner checkpoint alone does not store
 them. Older checkpoints retain their own learner and network configuration.
 
+### Navigation scenarios
+
+Both tasks accept the same [JSON examples](../README.md#navigation-scenarios).
+`scenario` sets the launch and target positions. The separate `goal` section
+controls the success criterion and bonus. Each position is a local `[x, y, z]`
+in metres. The scene origin is added once to obtain world coordinates.
+
+Every resolved scenario contains `mode` (default `"fixed"`), `start_position`
+(default `[0, 0, 1]` in all modes) and only the fields in the corresponding row.
+
+| Mode | Goal fields | Sampling at reset |
+| --- | --- | --- |
+| `fixed` | `goal_position` defaults to `[1, 0, 1]` | Use this local point even when the launch position changes. No goal RNG draws. |
+| `uniform_box` | Require `goal_x_range`, `goal_y_range`, `goal_z_range` | Sample each local coordinate independently and uniformly. |
+| `radial` | Require `horizontal_distance_range`, `goal_z_range` | Sample radius, direction and local altitude independently and uniformly. |
+
+Ranges are `[low, high]` with `low <= high`. Equal endpoints fix that value.
+Cartesian bounds constrain coordinates, so they do not directly set the
+flight distance. Hover targets, including points at the start, are kept.
+Radial mode gives equal probability to equal-width radius intervals. This
+differs from uniform-area sampling over an annulus, which gives more weight
+to larger radii. For a sampled radius `r` and an angle `θ` drawn uniformly
+from `[0, 2π)`, the local horizontal goal is
+`(start_x + r cos θ, start_y + r sin θ)`. The initial 3D distance is
+`sqrt(r² + (goal_z − start_z)²)`.
+
+The launcher rejects unknown or inactive fields, explicit nulls, wrong array
+lengths, nonnumeric values, negative radii and reversed ranges. Coordinates
+and range spans must be finite in float32. Launch and target altitudes must
+fall within the inclusive `control.min_altitude` and `control.max_altitude`
+limits, including both endpoints of a sampled range.
+
+Each resetting environment draws its own goal from the experiment's PyTorch
+RNG. Continuing rows keep their goals. Repeating draws requires the same
+seed, device, RNG use and sequence of reset batches. SARL and MARL can end
+episodes at different times and consume different random draws. Use the same
+fixed scenario for a paired comparison.
+
+Managed `config.json` and `metadata.json` record the resolved scenario.
+Use the originating `--config <run>/config.json` alongside `--checkpoint` for
+resume or evaluation. This reuses the distribution, without restoring sampled
+goals or a simulator trajectory. Older JSON files without `scenario` use the
+fixed defaults. Historical checkpoints alone cannot identify their original
+scenario.
+
 ### Goal and reward settings
 
 Both tasks accept the same optional top-level objects. These are the defaults.
@@ -144,7 +189,7 @@ Every managed training, resume, or evaluation invocation creates a fresh
 `outputs/SARL|MARL/<task>-<UTC timestamp>-seed<N>-<UUID suffix>/` directory:
 
 ```text
-config.json            # resolved runtime, control, goal, rewards, networks and learners
+config.json            # resolved runtime, control, scenario, goal, rewards, networks and learners
 metadata.json          # Git revision/dirty flag, versions, device/GPU, task source hashes
 status.json            # running -> completed, interrupted, or failed
 training.log           # project update/status JSON; no simulator stdout/stderr capture
@@ -174,7 +219,7 @@ system-transition increment divided by this duration. Simulator/application
 startup, logging, and checkpoint I/O are excluded. For several updates divide
 total transitions by the sum of update durations. For completed returns weight
 each mean by its completion count. The [common baseline](isaaclab-integration.md#common-baseline-and-resets)
-fixes start, goal and wind across tasks.
+uses the same default start, goal and zero wind across tasks.
 
 TensorBoard consumes exactly these summaries with cumulative system transitions
 as global step. Tags include `progress/system_transitions`,

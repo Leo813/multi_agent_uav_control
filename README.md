@@ -1,7 +1,7 @@
 # Multi-Agent UAV Control Project
 
 Train one quadcopter with independent PyTorch PPO or MAPPO in Isaac Lab's
-GPU-parallel simulator. Both tasks start at (0, 0, 1) m and target (1, 0, 1) m
+GPU-parallel simulator. By default both tasks start at (0, 0, 1) m and target (1, 0, 1) m
 relative to each environment. The [common baseline](docs/isaaclab-integration.md#common-baseline-and-resets)
 uses still air with velocity-dependent drag and noisy force observations.
 Success requires 3 continuous seconds strictly inside a radius of 0.25 m.
@@ -85,8 +85,43 @@ python train_agent.py --task MARL --mode evaluate --checkpoint outputs/marl.pt -
 Omitting `--num_envs` preserves the original task's 4096 environments.
 Official AppLauncher options, including `--device cuda:0`, are also available.
 Bare `--help` works in the prepared environment. Use `--config experiment.json`
-for custom networks, learner hyperparameters, physical limits, goals and rewards. See the
+for custom networks, learner hyperparameters, physical limits, scenarios, goals and rewards. See the
 [JSON examples and schema](docs/training-workflow.md#experiment-configuration).
+
+### Navigation scenarios
+
+Save one of these examples as `experiment.json` and run
+`python train_agent.py --task SARL --config experiment.json --headless --num_envs 64 --updates 2`.
+The same file works with `--task MARL`. All positions are local to each
+environment, in metres. The launch position stays fixed.
+
+**Fixed** uses these defaults when the scenario is omitted. Change either
+position to test a specific direction or altitude without drawing random goals.
+
+```json
+{"scenario": {"mode": "fixed", "start_position": [0, 0, 1], "goal_position": [1, 0, 1]}}
+```
+
+**Uniform box** samples independent Cartesian coordinates for each new episode.
+Equal endpoints fix a coordinate, here the altitude.
+
+```json
+{"scenario": {"mode": "uniform_box", "start_position": [0, 0, 1],
+              "goal_x_range": [-2, 2], "goal_y_range": [-1, 1], "goal_z_range": [1, 1]}}
+```
+
+**Radial** samples horizontal distance from the start, direction and local
+altitude independently. A change in altitude increases the 3D goal distance.
+
+```json
+{"scenario": {"mode": "radial", "start_position": [-0.5, 0.25, 1],
+              "horizontal_distance_range": [0.5, 2], "goal_z_range": [1.25, 2]}}
+```
+
+See [sampling, validation and reproducibility](docs/training-workflow.md#navigation-scenarios)
+for the exact distributions and required fields.
+
+### Run outputs and evaluation
 
 Managed outputs are enabled by default under `outputs/<task>/<unique-run-id>/`:
 resolved configuration, source/version metadata, status, project logs, JSONL
@@ -134,6 +169,7 @@ Managed checkpoints can also be passed directly to `--checkpoint`, for example
 commands save frozen deterministic results under the new run's `evaluation/`.
 For resume and evaluation, pass the original run's `config.json` with
 `--config` to preserve task settings, and set the new runtime limits explicitly.
+Checkpoints alone do not identify the original navigation scenario.
 To evaluate a managed run in PowerShell, replace the example path below.
 
 ```powershell

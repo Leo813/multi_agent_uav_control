@@ -13,9 +13,10 @@ from .networks import NetworkConfig
 from .ppo import PPOConfig
 from .tasks._actuation import ControlLimits
 from .tasks._navigation import GoalConfig, RewardConfig
+from .tasks._scenario import ScenarioConfig
 
 
-SECTIONS = ("task", "runtime", "networks", "learners", "control", "goal", "rewards")
+SECTIONS = ("task", "runtime", "networks", "learners", "control", "scenario", "goal", "rewards")
 
 
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
@@ -114,6 +115,12 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     for section, schema in (("control", ControlLimits), ("goal", GoalConfig), ("rewards", RewardConfig)):
         supplied = _object(document.get(section, {}), (f.name for f in fields(schema)), section)
         resolved[section] = asdict(schema(**supplied))
+    supplied = _object(document.get("scenario", {}), (f.name for f in fields(ScenarioConfig)), "scenario")
+    if any(value is None for value in supplied.values()):
+        raise ValueError("scenario fields cannot be null")
+    scenario = ScenarioConfig(**supplied)
+    scenario.validate_altitudes(ControlLimits(**resolved["control"]))
+    resolved["scenario"] = scenario.to_dict()
     for section, base in (("networks", network_defaults), ("learners", learner_defaults)):
         supplied = _object(document.get(section, {}), base, section)
         resolved[section] = {}

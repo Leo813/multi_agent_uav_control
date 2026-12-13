@@ -85,10 +85,16 @@ count; CPU mock checkpoints cannot directly resume CUDA training.
 
 ## Common baseline and resets
 
-Both architectures use the same fixed local start (0, 0, 1) m and goal
-(1, 0, 1) m. Each clone adds its scene origin to both positions. The initial
-goal displacement is one metre along +x. The goal marker uses that world
-target. CPU scenes explicitly filter clone collisions with the ground as
+Both architectures default to the fixed local start (0, 0, 1) m and goal
+(1, 0, 1) m, one metre along +x. The shared
+[`ScenarioConfig`](../uav_control/tasks/_scenario.py) also supports
+[custom starts and fixed, Cartesian or radial targets](training-workflow.md#navigation-scenarios).
+At each reset, `_episode.place_scenario` adds the selected scene origins to
+the local positions. Only those rows receive new starts and targets. The
+goal marker and observations use the assigned world target. Diagnostics use
+that target and the reset pose before the first action.
+
+CPU scenes explicitly filter clone collisions with the ground as
 a global prim. Replicated GPU scenes use Isaac Lab environment IDs.
 
 Wind is identically zero. Air resistance still acts along all three axes.
@@ -103,8 +109,8 @@ MARL Translation observes the first two columns of the current body-to-world
 rotation, including after automatic resets. Control uses the refreshed
 center-of-mass velocity buffer. Episodes normally start at zero age and time
 out after 1,000 control steps (20 s). See [initial age](training-workflow.md#experiment-configuration).
-The fixed scenario consumes no goal or wind draws. Seeds from earlier
-scenarios therefore do not reproduce the same subsequent random samples.
+The fixed scenario consumes no goal or wind draws. Random goal sampling
+shares the experiment RNG and can change subsequent random samples.
 
 ## Controller and actuators
 

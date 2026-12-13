@@ -35,7 +35,7 @@ All keys below have prefix `physical/`. Norms are Euclidean.
 | Key | Unit and definition |
 | --- | --- |
 | `transitions`, `completed_episodes` | Window counts of system steps and rows ending an episode. MARL counts one UAV for both agents. |
-| `navigation/starts`, `navigation/initial_distance_mean` | Count of first steps and mean reset-pose distance to goal (m) for those starts. A reset at the end of a window contributes when the next action occurs. |
+| `navigation/starts`, `navigation/initial_distance_mean` | Count of first steps and mean 3D distance (m) from each reset pose to its assigned goal, including altitude differences in radial scenarios. A reset at the end of a window contributes when the next action occurs. |
 | `navigation/distance_mean` | Post-physics world root-link distance to the world goal (m). |
 | `navigation/final_distance_mean`, `navigation/minimum_distance_mean` | Means over completed episodes (m). Final uses the last pre-reset position. Minimum includes the reset pose and all sampled positions through termination or timeout. |
 | `navigation/occupancy_fraction` | Fraction of transitions strictly inside the configured radius (default 0.25 m). |

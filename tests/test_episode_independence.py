@@ -17,6 +17,7 @@ from uav_control.isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapt
 from uav_control.tasks import _episode
 from uav_control.tasks._actuation import bounded_vector, decoupled_moments
 from uav_control.tasks._compat import quat_apply_inverse
+from uav_control.tasks._scenario import ScenarioConfig
 from uav_control.training import Trainer
 
 
@@ -32,6 +33,7 @@ class Base(ScriptedTask):
         super().__init__(multi)
         self._randomize_initial_age = stagger
         self.cfg.legacy_telemetry_dir = None
+        self.cfg.scenario = ScenarioConfig()
         self.scene = SimpleNamespace(env_origins=torch.tensor([[2., -3., 0.], [-2., 3., 0.]]))
         self._robot_weight, self.w_coefficient, self.step_count = .28, .01, 0
         self.fM_to_forces = native_motor_math("MARL" if multi else "SARL", "cpu")[0].fM_to_forces
