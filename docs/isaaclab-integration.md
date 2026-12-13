@@ -104,14 +104,14 @@ CPU scenes explicitly filter clone collisions with the ground as a global
 prim. Replicated GPU scenes use Isaac Lab environment IDs.
 
 MARL Translation observations use columns 1 and 2 of the current body-to-world
-rotation, including immediately after automatic resets. The torque calculation
-reads world angular velocity from the center-of-mass buffer updated by the
-reset writer. The combined link-state cache can still contain pre-reset angular
-velocity at that point. The torque equations and coordinate convention are unchanged.
+rotation, including immediately after automatic resets. Phase 4A moved torque
+calculation to the center-of-mass velocity refreshed by the reset writer.
+The combined link-state cache can still contain pre-reset angular velocity.
+Phase 4B uses the body-frame components of that refreshed velocity.
 
 Each reset clears command history only for the selected rows. Their first
-commands become their own smoothing and motor references before the native
-guard is consumed. MARL uses the separate optional diagnostic component returns.
+commands become their own smoothing references. MARL uses the separate
+optional diagnostic component returns.
 Isaac Lab increments age before checking timeout, so the tasks now compare
 against the full 1,000 steps (20 s). See [age settings](training-workflow.md#experiment-configuration).
 The discarded goal draws remain in order. Removing unconditional age draws
@@ -123,12 +123,42 @@ Historical checkpoints still load with matching structure, but evaluation and
 resume use the corrected task. Compare task source hashes in run metadata
 before interpreting differences.
 
+## Phase 4B controller and actuators
+
+Both tasks clip execution coordinates to [−1, 1]. Collective thrust along
+body +z is `weight × 1.9 × (a₀ + 1) / 2`. SARL projects its roll/pitch pair
+onto the unit disk and MARL projects Translation's world moment vector onto
+the unit ball. Both then scale by 0.002 N·m. Yaw has a separate 0.0005 N·m
+budget, controlled by the Yaw agent in MARL.
+
+For MARL, columns b₁ and b₂ of the body-to-world rotation (wxyz quaternion)
+project the scaled world moment τ into the body. With body rates Ω in rad/s,
+`M₁ = b₁ᵀτ + J₃Ω₂Ω₃` and `M₂ = b₂ᵀτ − J₃Ω₁Ω₃`. Compensation is added in
+N·m after scaling. J₃ ≈ 3.54124 × 10⁻⁵ kg·m² includes the Crazyflie body's
+yaw inertia and four offset masses. A native torque probe agreed within 0.05%.
+The retained plus mixer (0.05 m arm, 0.006 m yaw coefficient) models a net
+wrench. The asset's X layout has 0.031 m horizontal offsets on each axis.
+
+Each vectorized request is checked before bounding. The episode ends if
+any requested rotor force falls outside [0, 0.16] N or differs from its
+previous applied force by more than 0.10 N (5 N/s × 20 ms). Only the first
+command skips the rate check. Applied forces satisfy both active limits.
+The forward mixer reconstructs the applied wrench, with drag added separately.
+Smoothing rewards use requests. Altitude bounds are 0.05 and 3.5 m.
+See [control settings](training-workflow.md#control-settings) and
+[diagnostics](physical-diagnostics.md).
+
+Source tests reverse the approved Phase 4B changes before checking Phase 4A
+and pin the actuator helper. Headless seed-0 checks covered both physics
+substeps, partial resets, 24,576 training transitions per task and 100-step
+checkpoint evaluation. These short runs establish basic operation only.
+
 ## Limitations and validation
 
 Preserved task behavior needs review before research results are interpreted:
 
-- Local scenarios are fixed. SARL/MARL differ in wind means, distance shaping,
-  bonuses and motor limits. Goal occupancy remains cumulative.
+- Local scenarios are fixed. SARL/MARL differ in wind means, distance shaping
+  and bonuses. Goal occupancy remains cumulative.
 - Synchronous optional telemetry can limit throughput. Legacy CSV columns may
   differ in length and are padded with blanks;
   this does not establish sample alignment. I/O errors warn rather than stop training.
@@ -155,7 +185,9 @@ Isaac Lab versions or patched native reset logic require a new compatibility rev
 
 ## Milestone 8A: vectorized motor forces (2026-12-12)
 
-Both `_pre_physics_step` methods now use
+The benchmark and threshold results below describe the original 8A tasks,
+before the Phase 4B changes to actuator limits and termination.
+Both `_pre_physics_step` methods use
 `self.Forces.copy_(fM @ self.fM_to_forces.T)` instead of one matrix-vector
 multiplication per environment. With `A = inverse(M)`, each output row is
 `fM[row] @ A.T`, equivalent to `A @ fM[row]` in column notation. Inputs are

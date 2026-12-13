@@ -105,7 +105,9 @@ and reward components](docs/physical-diagnostics.md) during training or evaluati
 It defaults to off and works independently of TensorBoard and managed files.
 Episodes start at age zero. Fresh training can opt into staggered initial
 timeouts with `--randomize-initial-age`. Evaluation and resume always start at
-zero. Review [Phase 4A task changes](docs/isaaclab-integration.md#phase-4a-episode-independence)
+zero. Both tasks now apply [bounded rotor commands](docs/isaaclab-integration.md#phase-4b-controller-and-actuators)
+and terminate on infeasible requests. Fresh native runs initialize Gaussian
+log standard deviation at −1. Review [control settings](docs/training-workflow.md#control-settings)
 before comparing runs or reusing older checkpoints.
 The optional TensorBoard writer uses the same training summaries as JSONL.
 

@@ -42,10 +42,12 @@ All keys below have prefix `physical/`. Norms are Euclidean.
 | `flight/altitude_mean` | World root-link z (m) after physics. |
 | `flight/linear_speed_mean`, `flight/angular_speed_mean` | Body-frame center-of-mass velocity norms after physics (m/s and rad/s). |
 | `flight/tilt_mean` | Angle between body +z and world up (rad), from acos of the clamped negative body z component of projected unit gravity after physics. |
-| `control/thrust_mean`, `control/moment_mean` | Commanded body thrust norm (N) before drag and body torque norm (N·m) supplied for this step. |
-| `control/net_force_mean` | Norm of body thrust plus drag (N), the force input to the simulator. Excludes gravity, contacts and other solver forces. |
-| `control/motor_force_mean`, `control/motor_force_min`, `control/motor_force_max` | Signed allocated rotor forces (N), across all four motors and transitions. These are command allocations. The simulator receives a body force and moment. |
-| `control/motor_change_abs_mean`, `control/motor_change_abs_max` | Absolute change of allocated force across consecutive commands (N per control step), across motors and transitions excluding the first step after reset. |
+| `control/<kind>_thrust_mean`, `control/<kind>_moment_mean` | Mean body z thrust (N) before drag and mean torque norm (N·m). Replace `<kind>` with `requested` or `applied` throughout. |
+| `control/net_force_mean` | Mean norm of applied thrust plus drag (N). Excludes gravity, contacts and other solver forces. |
+| `control/<kind>_motor_force_mean`, `_min`, `_max` | Mean and extrema of signed rotor forces over all four motors and all transitions (N). Requests precede bounding. Applied values generate the simulator wrench. |
+| `control/<kind>_motor_change_abs_mean`, `_max` | Absolute change from the previous **applied** force to this request or application (N per control step). Excludes first steps. |
+| `control/bounded_fraction` | Fraction of all physical transitions where at least one rotor force was changed by bounding. |
+| `control/gyro_roll_mean`, `control/gyro_pitch_mean`, `control/gyro_norm_mean` | Signed mean x and y compensation and mean planar norm in body coordinates (N·m) before bounding. Zero for SARL. |
 | `disturbance/wind_speed_mean`, `disturbance/external_force_norm_mean` | World wind speed (m/s) and body drag norm (N) used for the step before integration. The extra observation noise is excluded. |
 
 ### Termination reasons
@@ -53,14 +55,15 @@ All keys below have prefix `physical/`. Norms are Euclidean.
 `physical/termination/<name>/count` counts rows matching the condition.
 `fraction` divides that count by physical completions in this window. Reasons
 can overlap, so percentages can sum to more than 100%. Only the underlying
-conditions count toward `simultaneous`.
+conditions count toward `simultaneous`. Both tasks pass their actual masks
+to diagnostics. The table shows defaults from the [control settings](training-workflow.md#control-settings).
 
 | Name | Existing condition |
 | --- | --- |
-| `minimum_altitude`, `maximum_altitude` | World z < 0.05 m or z > 3.0 m respectively. |
-| `negative_motor_force` | Any motor below 0 N. |
-| `excessive_motor_force` | Any motor above 0.16 N, SARL only. MARL omits this key. |
-| `motor_force_change` | Native motor count > 1. Each motor tests `0.05 < sqrt((ΔF + f_check)²) < 5` with the existing guard offset 10 on the first step and 0 thereafter. The diagnostic uses the already computed count. |
+| `minimum_altitude`, `maximum_altitude` | World z < 0.05 m or z > 3.5 m respectively. |
+| `negative_motor_force` | Any request below 0 N. With a positive configured minimum, `below_min_motor_force` reports requests below that minimum instead. |
+| `excessive_motor_force` | Any request above 0.16 N. |
+| `motor_force_change` | Any requested rotor differs from its last applied force by more than rate × control interval (0.10 N). Exempt only on the first step. |
 | `goal_occupancy` | Updated cumulative in-region count > 301. Leaving the region does not clear it. This cannot establish consecutive hovering. |
 | `timeout` | Incremented age reaches the configured maximum (1,000 control steps). Only the first reset of fresh training can opt in to [staggered ages](training-workflow.md#experiment-configuration). |
 | `simultaneous` | At least two of the above conditions, including timeout, on one transition. |
@@ -94,9 +97,10 @@ SARL's `policy` receives every term. The last column specifies MARL recipients.
 difference between the float64 sum of the recorded terms and the task's raw
 reward across all window transitions. Small rounding differences are expected.
 Both smoothing terms are zero on the first command after each reset. From
-step two they compare consecutive commands from that episode.
+step two they compare consecutive **requested** commands from that episode.
+The legacy CSV command traces also represent requests.
 
 These summaries cannot establish measured rotor response, continuous-time
 extrema, sustained hover success or curriculum performance. They preserve the
-existing scenario overrides, reference frames and differing agent constraints.
+existing scenario overrides and observation reference frames.
 No trajectory traces or new physical success tests are produced.

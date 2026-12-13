@@ -15,6 +15,7 @@ from uav_control import launcher
 from uav_control.experiment import resolve
 from uav_control.isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapter
 from uav_control.tasks import _episode
+from uav_control.tasks._actuation import bounded_vector, decoupled_moments
 from uav_control.tasks._compat import quat_apply_inverse
 from uav_control.training import Trainer
 
@@ -31,11 +32,10 @@ class Base(ScriptedTask):
         super().__init__(multi)
         self._randomize_initial_age = stagger
         self.cfg.legacy_telemetry_dir = None
-        self.cfg.thrust_to_weight, self.cfg.moment_scale = 1.9, .01
         self.scene = SimpleNamespace(env_origins=torch.tensor([[2., -3., 0.], [-2., 3., 0.]]))
         self._robot_weight, self.w_coefficient, self.step_count = .28, .01, 0
         self.fM_to_forces = native_motor_math("MARL" if multi else "SARL", "cpu")[0].fM_to_forces
-        self.e1, self.e2, self.e3, self.gauss_wind_seed = [torch.zeros(2, 3) for _ in range(4)]
+        self.gauss_wind_seed = torch.zeros(2, 3)
         self._actions = torch.zeros(2, 4)
         self.bonus, self.check = torch.zeros(2), torch.zeros(2)
         self.max_episode_length_s = 2.
@@ -88,8 +88,7 @@ def setup(multi, *, stagger=False, diagnostics=True):
     cls.bases = [ast.Name(id="Base", ctx=ast.Load())]
     cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and
                 n.name in ("_reset_idx", "_pre_physics_step", "_get_observations")]
-    namespace = dict(globals(), np=SimpleNamespace(diag=lambda values: torch.diag(torch.tensor(values))),
-                     subtract_frame_transforms=lambda p, q, goal: (quat_apply_inverse(q, goal - p), None))
+    namespace = dict(globals(), subtract_frame_transforms=lambda p, q, goal: (quat_apply_inverse(q, goal - p), None))
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), "<native task>", "exec"), namespace)
     native = namespace[cls.name](multi, stagger)
     adapter = (IsaacLabMARLAdapter if multi else IsaacLabSARLAdapter)(native)
@@ -126,7 +125,7 @@ def test_spawn_current_orientation_partial_reset_and_timeout(multi):
     assert task.reset_buf.tolist() == [True, False]
     assert task.episode_length_buf.tolist() == [0, 2]
     assert task._desired_pos_w[1, 0] == origins[1, 0] - 1.5
-    assert task.f_check.tolist() == [10., 0.]
+    assert task.actuators.first.tolist() == [True, False]
     assert task._thrust[0].count_nonzero() == task.external_forces[0].count_nonzero() == 0
     assert task._thrust[1].count_nonzero() == 1
     obs = task.obs["Translation" if multi else "policy"]
@@ -152,20 +151,21 @@ def test_first_and_second_command_references_and_partial_history(multi):
     d = diag.drain()
     assert d[prefix + "thrust_smoothing/mean"] == d[prefix + "moment_smoothing/mean"] == 0
     assert d["physical/termination/motor_force_change/count"] == 0
-    assert "physical/control/motor_change_abs_mean" not in d
+    assert "physical/control/requested_motor_change_abs_mean" not in d
     prev = [x.clone() for x in (task._thrust, task._moment, task.Forces)]
     task._reset_idx(torch.tensor([0]))
     for value, old in zip((task._thrust, task._moment, task.Forces), prev):
         assert value[0].count_nonzero() == 0
         assert torch.equal(value[1], old[1])
-    adapter.step(commands(multi, .3, -.1))
+    adapter.step(commands(multi, .8, -.1))
     d = diag.drain()
     assert not task.reset_buf.any()
     for name, value, old in zip(("thrust", "moment"), (task._thrust, task._moment), prev):
         expected = -1.5 * task.step_dt * (value[1] - old[1]).square().sum().item() / 2
         assert expected < 0
         assert d[prefix + name + "_smoothing/mean"] == pytest.approx(expected)
-    assert d["physical/control/motor_change_abs_mean"] == pytest.approx((task.Forces[1] - prev[2][1]).abs().mean())
+    assert d["physical/control/requested_motor_change_abs_mean"] == pytest.approx(
+        (task.Forces[1] - prev[2][1]).abs().mean())
     assert d["physical/navigation/starts"] == 1
     assert d[prefix + "reconstruction_error_max"] < 1e-6
     if multi:

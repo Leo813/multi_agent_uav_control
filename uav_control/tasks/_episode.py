@@ -22,7 +22,7 @@ def place_scenario(task, ids, root):
 
 
 def clear_history(task, ids):
-    """Clear only reset rows. The native motor guard marks their next command."""
+    """Clear only reset rows. The actuator mask marks their next command."""
     task.last_pos[ids] = 0
     task._thrust[ids] = 0
     task._moment[ids] = 0
@@ -33,8 +33,8 @@ def clear_history(task, ids):
 
 
 def reference_first_command(task):
-    """Establish the reference before _get_dones consumes the first-step guard."""
-    first = task.f_check != 0
+    """Establish the smoothing reference before the first allocation is applied."""
+    first = task.actuators.first
     task.last_thrust = torch.where(first, task._thrust[:, 0, 2], task.last_thrust)
     task.last_moment = torch.where(first[:, None], task._moment[:, 0], task.last_moment)
     task.last_forces = torch.where(first[:, None], task.Forces, task.last_forces)

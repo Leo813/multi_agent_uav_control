@@ -56,6 +56,8 @@ def scalar_metrics(record):
 
 
 def run_metadata(args, cfg, learner):
+    from dataclasses import asdict
+    from .tasks._actuation import YAW_INERTIA
     import torch
     root = Path(__file__).resolve().parent.parent
     git = {"revision": None, "dirty": None}
@@ -81,7 +83,11 @@ def run_metadata(args, cfg, learner):
     if learner.device.type == "cuda":
         props = torch.cuda.get_device_properties(learner.device)
         gpu = {"name": props.name, "total_memory_bytes": props.total_memory}
+    dt = getattr(cfg.sim, "dt", None)
+    step_dt = dt * cfg.decimation if dt is not None and hasattr(cfg, "decimation") else None
     return dict(git=git, versions=versions, device=str(learner.device), gpu=gpu,
+                control=asdict(cfg.control), control_dt=step_dt, yaw_inertia=YAW_INERTIA,
+                max_motor_change=cfg.control.motor_force_rate * step_dt if step_dt is not None else None,
                 cuda_build=torch.version.cuda, num_envs=getattr(cfg.scene, "num_envs", None),
                 physics_dt=getattr(cfg.sim, "dt", None), decimation=getattr(cfg, "decimation", None),
                 randomize_initial_age=cfg.randomize_initial_age,

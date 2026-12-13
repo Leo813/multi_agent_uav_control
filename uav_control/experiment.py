@@ -11,6 +11,7 @@ from pathlib import Path
 from .mappo import MAPPOConfig
 from .networks import NetworkConfig
 from .ppo import PPOConfig
+from .tasks._actuation import ControlLimits
 
 
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
@@ -45,7 +46,7 @@ def read_config(path):
             raise ValueError(f"Invalid JSON number: {value}")
         document = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_pairs,
                               parse_constant=invalid_number)
-        _object(document, ("task", "runtime", "networks", "learners"), "experiment")
+        _object(document, ("task", "runtime", "networks", "learners", "control"), "experiment")
         _object(document.get("runtime", {}), RUNTIME_DEFAULTS, "runtime")
         return document
     except (OSError, ValueError) as error:
@@ -54,9 +55,9 @@ def read_config(path):
 
 def defaults(task):
     if task == "SARL":
-        return {"policy": NetworkConfig()}, {"policy": PPOConfig()}
+        return {"policy": NetworkConfig(initial_log_std=-1.0)}, {"policy": PPOConfig()}
     if task == "MARL":
-        networks = {a: NetworkConfig(obs, act, (32, 32), shared=False, critic_observation_dim=30)
+        networks = {a: NetworkConfig(obs, act, (32, 32), shared=False, critic_observation_dim=30, initial_log_std=-1.0)
                     for a, obs, act in (("Translation", 21, 4), ("Yaw", 9, 1))}
         return networks, {a: MAPPOConfig() for a in networks}
     raise ValueError("task must be SARL or MARL")
@@ -98,7 +99,7 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     fresh-run defaults. Dimensions may be repeated but cannot be changed.
     """
     document = _object(document if document is not None else {},
-                       ("task", "runtime", "networks", "learners"), "experiment")
+                       ("task", "runtime", "networks", "learners", "control"), "experiment")
     if document.get("task", task) != task:
         raise ValueError("JSON task does not match --task")
     runtime = dict(RUNTIME_DEFAULTS)
@@ -106,7 +107,8 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     runtime.update(_object(runtime_overrides or {}, runtime, "runtime overrides"))
     validate_runtime(runtime)
     network_defaults, learner_defaults = defaults(task)
-    resolved = {"task": task, "runtime": runtime}
+    control = ControlLimits(**_object(document.get("control", {}), asdict(ControlLimits()), "control"))
+    resolved = {"task": task, "runtime": runtime, "control": asdict(control)}
     for section, base in (("networks", network_defaults), ("learners", learner_defaults)):
         supplied = _object(document.get(section, {}), base, section)
         resolved[section] = {}

@@ -157,6 +157,7 @@ def _run(args):
     from .evaluation import evaluate
     from .isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapter
     from .tasks import TASKS, register_tasks
+    from .tasks._actuation import ControlLimits
     from .training import Trainer, seed_everything
     from .run_outputs import RunOutputs, run_metadata
 
@@ -186,6 +187,7 @@ def _run(args):
         cfg.scene.num_envs = args.num_envs
     cfg.sim.device = args.device
     cfg.seed = args.seed
+    cfg.control = ControlLimits(**experiment["control"])
     cfg.randomize_initial_age = args.randomize_initial_age
     cfg.legacy_telemetry_dir = (str(args.legacy_telemetry_dir.expanduser().resolve())
                                 if args.legacy_telemetry_dir is not None else None)

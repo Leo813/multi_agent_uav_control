@@ -9,9 +9,9 @@ Core modules import neither Gymnasium nor Isaac Lab/Sim.
 
 The native launcher accepts `--config experiment.json`. Fresh-run precedence is
 existing defaults, then JSON, then **explicit** CLI runtime options (including
-options equal to their defaults). `--task SARL|MARL` remains required. JSON has
-four optional top-level fields: `task` (must match CLI), `runtime`, `networks`, and
-`learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
+options equal to their defaults). `--task SARL|MARL` remains required. The
+optional top-level JSON fields are `task` (must match CLI), `runtime`, `control`,
+`networks`, and `learners`. Unknown/duplicate fields, nonfinite JSON numbers, invalid dataclass
 values, and incompatible task configurations are rejected before AppLauncher
 starts the simulator. Relative config, output, and checkpoint paths use the
 working directory, not the JSON file's directory.
@@ -85,6 +85,32 @@ authoritative. Only explicitly supplied JSON learning fields are compared;
 matching values are accepted and conflicts rejected. Runtime overrides such as
 device, environment count, additional updates, and output directory are allowed.
 Saved `config.json` can be reused, with explicit CLI runtime overrides.
+
+### Control settings
+
+Fresh native runs set `networks.<agent>.initial_log_std` to −1.0 for policy,
+Translation and Yaw. Each is configurable. Standalone NetworkConfig defaults,
+Gaussian sampling and optimizer settings are unchanged. The following optional
+top-level object shows the shared defaults for both native tasks.
+
+```json
+{
+  "control": {
+    "min_motor_force": 0.0, "max_motor_force": 0.16, "motor_force_rate": 5.0,
+    "min_altitude": 0.05, "max_altitude": 3.5,
+    "thrust_to_weight": 1.9, "roll_pitch_moment": 0.002, "yaw_moment": 0.0005
+  }
+}
+```
+
+Forces use N, rate uses N/s per motor, altitudes use m, and moment budgets
+use N·m. Thrust-to-weight is dimensionless. Values must be finite, bounds
+ordered, minimum thrust nonnegative, and scales and rate positive. Invalid
+settings fail before simulator startup. Config and metadata record effective
+limits. Metadata also records control interval, maximum per-step change and
+model yaw inertia. Reuse the originating experiment JSON for custom physical
+settings on resume or evaluation. The learner checkpoint alone does not store
+them. Older checkpoints retain their own learner and network configuration.
 
 ## Managed artifacts and metrics
 

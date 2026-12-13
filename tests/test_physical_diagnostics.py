@@ -20,6 +20,7 @@ from uav_control.experiment import resolve
 from uav_control.isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapter
 from uav_control.run_outputs import RunOutputs
 from uav_control.training import Trainer
+from uav_control.tasks._actuation import Actuators, ControlLimits
 
 
 def test_entropy_is_per_coordinate_even_when_regularization_is_off():
@@ -53,7 +54,8 @@ class ScriptedTask(NativeStandIn):
     def __init__(self, multi):
         super().__init__(multi)
         task = "MARL" if multi else "SARL"
-        _, _, self.dones = native_motor_math(task, "cpu")
+        mixer, _, self.dones = native_motor_math(task, "cpu")
+        self.M = mixer.M
         tree = ast.parse((TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8"))
         method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_get_rewards")
         namespace = {"torch": torch}
@@ -73,7 +75,8 @@ class ScriptedTask(NativeStandIn):
         self.last_pos = self.data.root_link_pos_w.clone()
         self.Forces = torch.full((2, 4), .07)
         self.last_forces = self.Forces.clone()
-        self.f_check = torch.full((2,), 10.)
+        self.cfg.control = ControlLimits()
+        self.actuators = Actuators(self.Forces, self.cfg.control, self.step_dt)
         self.episode_length_buf = torch.zeros(2, dtype=torch.long)
         self.max_episode_length = 100
         self.check_count = torch.zeros(2)
@@ -86,7 +89,7 @@ class ScriptedTask(NativeStandIn):
     def reset_rows(self, ids):
         self.data.root_link_pos_w[ids] = torch.tensor([0., 0., 1.])
         self.check_count[ids] = 0
-        self.f_check[ids] = 10
+        self.actuators.reset(ids)
         self.episode_length_buf[ids] = 0
         if getattr(self, "_physical_diagnostics", None) is not None:
             self._physical_diagnostics.reset(ids, self._desired_pos_w[ids], self.data.root_link_pos_w[ids])
@@ -103,6 +106,7 @@ class ScriptedTask(NativeStandIn):
             self.episode_length_buf[0] = self.max_episode_length
         if self.steps == 5:
             self.episode_length_buf[:] = self.max_episode_length
+        self.actuators.constrain(self.Forces, self.M)
         terminated, truncated = self.dones(self)
         self.reset_buf = ((terminated["Yaw"] | truncated["Yaw"]) if self.multi else terminated | truncated)
         rewards = self.rewards(self)
@@ -129,14 +133,14 @@ def test_individual_reasons_and_overlaps(multi, reason):
     if reason == "minimum_altitude":
         task.data.root_link_pos_w[0, 2] = .04
     elif reason == "maximum_altitude":
-        task.data.root_link_pos_w[0, 2] = 3.01
+        task.data.root_link_pos_w[0, 2] = 3.51
     elif reason == "negative_motor_force":
         task.Forces[0, 0] = -.01
     elif reason == "excessive_motor_force":
         task.Forces[0, 0] = .17
     elif reason == "motor_force_change":
-        task.Forces[:, :2] = .13
-        task.f_check[0] = 0  # Row 1 still has the first-step guard.
+        task.Forces[:, 0] = .13
+        task.actuators.first[0] = False  # Row 1 still has the first-step guard.
     elif reason == "goal_occupancy":
         task.check_count[0] = 301
         task._desired_pos_w[0, 0] = 1.  # Match the scripted first step.
@@ -144,16 +148,12 @@ def test_individual_reasons_and_overlaps(multi, reason):
         task.episode_length_buf[0] = task.max_episode_length
     task.step(None)
     d = adapter.physical_diagnostics.drain()
-    if multi and reason == "excessive_motor_force":
-        assert "physical/termination/excessive_motor_force/count" not in d
-        assert d["physical/completed_episodes"] == 0
-    else:
-        assert task.reset_buf.tolist() == [True, False]
-        assert d["physical/completed_episodes"] == 1
-        assert d[f"physical/termination/{reason}/fraction"] == 1
-        assert d["physical/termination/simultaneous/count"] == 0
+    assert task.reset_buf.tolist() == [True, False]
+    assert d["physical/completed_episodes"] == 1
+    assert d[f"physical/termination/{reason}/fraction"] == 1
+    assert d["physical/termination/simultaneous/count"] == 0
 
-    task.data.root_link_pos_w[0, 2] = 3.2
+    task.data.root_link_pos_w[0, 2] = 3.6
     task.Forces[0, 0] = -.01
     task.step(None)  # Row 0 also times out.
     d = adapter.physical_diagnostics.drain()
@@ -178,7 +178,7 @@ def test_terminal_values_and_partial_returns_across_drains(multi):
         assert d["physical/flight/tilt_mean"] == 0
         if step == 1:
             assert d["physical/navigation/initial_distance_mean"] == 5
-            assert "physical/control/motor_change_abs_mean" not in d
+            assert "physical/control/requested_motor_change_abs_mean" not in d
         if step in (1, 3, 4):
             assert d["physical/completed_episodes"] == 0
             assert "physical/navigation/final_distance_mean" not in d
@@ -217,7 +217,7 @@ def test_native_storage_reuse_cannot_change_pending_measurements(multi):
     d = adapter.physical_diagnostics.drain()
     assert d["physical/completed_episodes"] == 2
     assert d["physical/navigation/final_distance_mean"] == 4
-    assert d["physical/control/motor_force_max"] == pytest.approx(.07)
+    assert d["physical/control/requested_motor_force_max"] == pytest.approx(.07)
     assert d["physical/disturbance/wind_speed_mean"] == 5
     for agent, reward in expected.items():
         total = sum(v for k, v in d.items() if k.startswith(f"reward_components/{agent}/")

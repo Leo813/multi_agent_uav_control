@@ -25,8 +25,7 @@ class _Adapter:
         """Attach before reset. Native extras may be stale and are never sampled."""
         from .physical_diagnostics import PhysicalDiagnostics
 
-        self.physical_diagnostics = PhysicalDiagnostics(
-            self.num_envs, self.device, upper_limit=isinstance(self, IsaacLabSARLAdapter))
+        self.physical_diagnostics = PhysicalDiagnostics(self.num_envs, self.device)
         self.native._physical_diagnostics = self.physical_diagnostics
 
     def _tensor(self, value, shape, *, boolean=False):
