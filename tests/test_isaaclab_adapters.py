@@ -20,7 +20,7 @@ class NativeStandIn:
         self.cfg = SimpleNamespace(state_space=-1)
         self.reset_calls = self.steps = self.close_calls = 0
         self.obs = {a: torch.zeros(num_envs, width) for a, width in
-                    (("Translation", 21), ("Yaw", 10))} if multi else {"policy": torch.zeros(num_envs, 15)}
+                    (("Translation", 25), ("Yaw", 16))} if multi else {"policy": torch.zeros(num_envs, 19)}
 
     def reset(self):
         self.reset_calls += 1
@@ -66,16 +66,16 @@ def test_native_reset_step_ownership_and_boundaries(multi, num_envs):
     assert native.reset_calls == native.steps == 1
     assert adapter.device == torch.device("cpu")
     if multi:
-        assert obs.states.shape == (num_envs, 31)
-        torch.testing.assert_close(result.observations.states[:, :21], native.obs["Translation"])
-        torch.testing.assert_close(result.observations.states[:, 21:], native.obs["Yaw"])
+        assert obs.states.shape == (num_envs, 41)
+        torch.testing.assert_close(result.observations.states[:, :25], native.obs["Translation"])
+        torch.testing.assert_close(result.observations.states[:, 25:], native.obs["Yaw"])
         assert result.final_states is result.final_masks is None
         torch.testing.assert_close(result.rewards["Translation"], -result.rewards["Yaw"])
         for a in AGENTS:
             assert (actions[a] == 3).all() and (native.received[a] == 0.5).all()
             assert (result.terminated[a] | result.truncated[a]).all()
     else:
-        assert obs.shape == (num_envs, 15)
+        assert obs.shape == (num_envs, 19)
         assert result.final_observations is result.final_mask is None
         assert (actions == 3).all() and (native.received == 0.5).all()
         assert (result.observations == -10).all()
@@ -100,7 +100,7 @@ def test_marl_requires_native_concatenation_order():
     with pytest.raises(ValueError, match="Translation/Yaw"):
         IsaacLabMARLAdapter(native)
     native.possible_agents.reverse()
-    native.cfg.state_space = 31
+    native.cfg.state_space = 41
     with pytest.raises(ValueError, match="state_space"):
         IsaacLabMARLAdapter(native)
 

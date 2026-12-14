@@ -124,6 +124,7 @@ def children(monkeypatch):
     def make(identifier, *, cfg):
         env = ScriptedTask(identifier == TASKS["MARL"].id)
         env.cfg.rewards = cfg.rewards
+        env.cfg.control = env.actuators.limits = cfg.control
         return env
 
     gym.make = make
@@ -175,6 +176,25 @@ def test_fixed_continuation_and_review(tmp_path, children, task):
         cur.atomic_json(path, plan("MARL"))
         with pytest.raises(ValueError, match="selected task"):
             cur.run(path, tmp_path / "wrong", starting=paused["checkpoint"])
+
+
+@pytest.mark.parametrize("task", ["SARL", "MARL"])
+def test_recovery_checkpoint_strict_evaluation(tmp_path, children, task):
+    path, root = tmp_path / "plan.json", tmp_path / "c"
+    doc = plan(task)
+    doc["stages"].pop()
+    doc["common"]["control"] = {"request_violation_mode": "recovery"}
+    doc["common"]["rewards"]["motor_violation_penalty"] = -10.
+    cur.atomic_json(path, doc)
+    summary = cur.run(path, root)
+    stage = cur.resolve_curriculum(doc)["stages"][0]
+    strict = stage["evaluate"]
+    strict["control"]["request_violation_mode"] = "strict"
+    result = cur.child(tmp_path / "strict", 1, "evaluate", strict, summary)
+    assert children == ["train", "evaluate", "evaluate"]
+    assert result["parent"] == summary["checkpoint"]
+    assert runs.digest(result["parent"]) == summary["sha256"]
+    assert cur.read(Path(result["run"]) / "config.json")["control"]["request_violation_mode"] == "strict"
 
 
 def test_budget_stop_extension_and_configuration_identity(tmp_path, children):

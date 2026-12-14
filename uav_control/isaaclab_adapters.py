@@ -49,7 +49,7 @@ class _Adapter:
 class IsaacLabSARLAdapter(_Adapter):
     """Native observations are already post-reset; never reset again in step()."""
     def _observations(self, observations):
-        return self._tensor(observations["policy"], (self.num_envs, 15))
+        return self._tensor(observations["policy"], (self.num_envs, 19))
 
     def reset(self):
         observations, _extras = self.environment.reset()
@@ -77,10 +77,10 @@ class IsaacLabMARLAdapter(_Adapter):
                                 else (self.num_envs, dimensions[a]), boolean=boolean) for a in AGENTS}
 
     def _observations(self, observations):
-        local = self._mapping(observations, {"Translation": 21, "Yaw": 10})
+        local = self._mapping(observations, {"Translation": 25, "Yaw": 16})
         # v2.2.1 state() concatenates obs_dict in possible_agents order. The
         # constructor checks that order and state_space; no CPU round trip.
-        states = self._tensor(self.native.state(), (self.num_envs, 31))
+        states = self._tensor(self.native.state(), (self.num_envs, 41))
         return MultiObservation(local, states)
 
     def reset(self):

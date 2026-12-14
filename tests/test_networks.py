@@ -7,11 +7,11 @@ from uav_control.networks import ActorCritic, NetworkConfig
 def test_original_sarl_shared_architecture_and_inference():
     torch.manual_seed(3)
     model = ActorCritic()
-    assert sum(p.numel() for p in model.parameters()) == 5513
+    assert sum(p.numel() for p in model.parameters()) == 5769
     assert model.value_trunk is None
     assert [m.out_features for m in model.policy_trunk if isinstance(m, torch.nn.Linear)] == [64, 64]
     assert sum(isinstance(m, torch.nn.ELU) for m in model.policy_trunk) == 2
-    obs = torch.arange(45, dtype=torch.float32).reshape(3, 15) / 45
+    obs = torch.arange(57, dtype=torch.float32).reshape(3, 19) / 57
     output = model(obs)
     deterministic = model.act(obs, deterministic=True)
     torch.testing.assert_close(deterministic.actions, output.mean)
@@ -66,6 +66,6 @@ def test_invalid_network_config(kwargs):
 
 def test_invalid_observations():
     model = ActorCritic()
-    for obs in (torch.zeros(15), torch.zeros(2, 14), torch.zeros(2, 15, dtype=torch.float64)):
+    for obs in (torch.zeros(19), torch.zeros(2, 14), torch.zeros(2, 19, dtype=torch.float64)):
         with pytest.raises(ValueError):
             model(obs)

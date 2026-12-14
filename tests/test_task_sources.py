@@ -112,6 +112,11 @@ def restore_navigation_baseline(source):
 
 def class_fingerprints(source):
     if "class QuadcopterEnvSARL(" in source:
+        source = source.replace("    observation_space = 19\n", "    observation_space = 15\n")
+        source = source.replace("                self.actuators.applied / self.cfg.control.max_motor_force,\n", "")
+        source = source.replace('''            if cfg.rewards.motor_violation_penalty:
+                self._episode_sums["motor_violation"] = torch.zeros(self.num_envs, device=self.device)
+''', "")
         logging = '''        if cfg.rewards.profile == "refined":
             del self._episode_sums["ang_vel"]
             for key in ("ang_vel_xy", "ang_vel_z", "time_penalty", "failure_penalty"):
@@ -121,8 +126,11 @@ def class_fingerprints(source):
         source = source.replace(logging, "")
     else:
         for current, previous in (
-            ('observation_spaces = {"Translation": 21, "Yaw": 10}',
+            ('observation_spaces = {"Translation": 25, "Yaw": 16}',
              'observation_spaces = {"Translation": 21, "Yaw": 9}'),
+            ("        motors = self.actuators.applied / self.cfg.control.max_motor_force\n", ""),
+            ("                self._robot.data.root_com_ang_vel_b[:, :2],\n                motors,\n", ""),
+            ("                motors,\n", ""),
             ("                self._robot.data.root_com_ang_vel_b[:, 2:3],",
              "                # T1~T4\n                # self.Forces,"),
         ):
@@ -224,6 +232,22 @@ def restore_legacy_navigation(source):
         assert source.count(current) == 1, current
         source = source.replace(current, previous)
 
+    restore('''    motor_violation_penalty: float = 0.0
+''')
+    restore('''        if self.motor_violation_penalty > 0:
+            raise ValueError("rewards.motor_violation_penalty must be nonpositive")
+        if not refined and self.motor_violation_penalty:
+            raise ValueError("Nonzero rewards.motor_violation_penalty requires the refined profile")
+''')
+    restore('''failure, success, timeout,
+                               task.actuators.violations)''', "failure, success, timeout)")
+    restore('''        if cfg.motor_violation_penalty:
+            correction = (task.Forces - task.actuators.applied) / task.cfg.control.max_motor_force
+            terms["motor_violation"] = cfg.motor_violation_penalty * correction.square().sum(dim=1)
+''')
+    restore('''    if "motor_violation" in terms:
+        translation["motor_violation"] = yaw["motor_violation"] = terms["motor_violation"] * 0.5
+''')
     restore('''    failure_penalty: float | None = None
     angular_velocity_xy: float | None = None
     angular_velocity_z: float | None = None

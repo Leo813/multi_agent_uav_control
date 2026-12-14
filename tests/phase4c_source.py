@@ -2,8 +2,17 @@
 
 
 def restore_actuation(source):
+    source = source.replace('    request_violation_mode: str = "strict"\n', "")
+    source = source.replace('''        if self.request_violation_mode not in ("strict", "recovery"):
+            raise ValueError("control.request_violation_mode must be strict or recovery")
+''', "")
+    source = source.replace("            if field.type is str:\n                continue\n", "")
     current = """    def failure_reasons(self, altitude):
-        return dict(self.violations, minimum_altitude=altitude < self.limits.min_altitude,
+        # Preserve raw request flags independently of the masks that end episodes.
+        reasons = self.violations
+        if self.limits.request_violation_mode == "recovery":
+            reasons = {key: torch.zeros_like(mask) for key, mask in reasons.items()}
+        return dict(reasons, minimum_altitude=altitude < self.limits.min_altitude,
                     maximum_altitude=altitude > self.limits.max_altitude)"""
     assert source.count(current) == 1
     return source.replace(current, """    def terminated(self, altitude, occupied, timeout, diagnostics):

@@ -121,7 +121,7 @@ def test_spawn_current_orientation_partial_reset_and_timeout(multi):
     adapter.step(commands(multi))
     assert not task.reset_buf.any()
     if multi:
-        assert task.state().shape == (2, 31)
+        assert task.state().shape == (2, 41)
         torch.testing.assert_close(task.obs["Translation"][0, 12:18], torch.tensor([0., 1., 0., -1., 0., 0.]))
     d.root_com_ang_vel_b[0] = 2.
     task._desired_pos_w[1, 0] += 1.
@@ -138,7 +138,7 @@ def test_spawn_current_orientation_partial_reset_and_timeout(multi):
     if multi:
         torch.testing.assert_close(obs[0, 12:18], torch.tensor([1., 0., 0., 0., 1., 0.]))
         torch.testing.assert_close(obs[1, 12:18], torch.tensor([0., 1., 0., -1., 0., 0.]))
-        torch.testing.assert_close(obs[:, -3:], task.obs["Yaw"][:, -3:])
+        torch.testing.assert_close(obs[:, 18:21], task.obs["Yaw"][:, 7:10])
     diag = adapter.physical_diagnostics.drain()
     assert diag["physical/completed_episodes"] == diag["physical/termination/timeout/count"] == 1
     assert diag["physical/navigation/initial_distance_mean"] == 1.
@@ -213,8 +213,9 @@ def test_still_air_drag_force_noise_and_partial_reset(multi):
         obs, *_ = task.step(commands(multi))
         assert not task.wind_vel.any()
         torch.testing.assert_close(task.external_forces, -.01 * data.root_com_lin_vel_b)
-        for value in obs.values():
-            torch.testing.assert_close(value[:, -3:], task.external_forces + expected)
+        for agent, value in obs.items():
+            force_slice = slice(7, 10) if agent == "Yaw" else slice(-7, -4)
+            torch.testing.assert_close(value[:, force_slice], task.external_forces + expected)
     task._reset_idx(torch.tensor([0]))
     assert not task.wind_vel.any() and not task.external_forces[0].any()
     torch.testing.assert_close(task.external_forces[1], torch.tensor([-.02, .01, -.005]))

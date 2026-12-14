@@ -10,6 +10,8 @@ class PhysicalDiagnostics:
         self.initial = torch.zeros(num_envs, device=device)
         self.minimum = torch.zeros_like(self.initial)
         self.first = torch.ones_like(self.initial, dtype=torch.bool)
+        self.had_violation = torch.zeros_like(self.first)
+        self.had_correction = torch.zeros_like(self.first)
         self.longest = torch.zeros_like(self.initial, dtype=torch.float64)
         self.system_return = torch.zeros_like(self.longest)
         self.returns = {}
@@ -24,6 +26,8 @@ class PhysicalDiagnostics:
         self.initial[ids] = distance
         self.minimum[ids] = distance
         self.first[ids] = True
+        self.had_violation[ids] = False
+        self.had_correction[ids] = False
         self.longest[ids] = 0
         self.system_return[ids] = 0
         for values in self.returns.values():
@@ -41,7 +45,15 @@ class PhysicalDiagnostics:
         self.peaks[name] = torch.maximum(self.peaks[name], peak) if name in self.peaks else peak
 
     @torch.no_grad()
-    def boundaries(self, reasons, failure, success, time_out):
+    def boundaries(self, reasons, failure, success, time_out, violations):
+        # Include this command before classifying successes. Only a row reset clears history.
+        for key, mask in violations.items():
+            self._add(f"request/{key}/count", mask)
+        violated = torch.stack(tuple(violations.values())).any(dim=0)
+        self._add("request/any/count", violated)
+        self.had_violation.logical_or_(violated)
+        self._add("clean_successes", success & ~self.had_violation)
+        self.success = success
         # Use exactly the masks that determined termination, retaining overlaps.
         died = failure | success
         self._add("outcome/success/count", success)
@@ -87,6 +99,11 @@ class PhysicalDiagnostics:
         angular = norm(rates, dim=1)
         roll_pitch = norm(rates[:, :2], dim=1)
         yaw = rates[:, 2].abs()
+        correction = norm(task.Forces - motors.applied, dim=1)
+        bounded = (motors.applied != task.Forces).any(dim=1)
+        self.had_correction.logical_or_(bounded)
+        self._add("assisted_successes", self.success & self.had_correction)
+        self._peak("correction", correction)
         for key, speed in (("linear_speed", linear), ("angular_speed", angular),
                            ("roll_pitch_speed", roll_pitch), ("yaw_rate_abs", yaw)):
             self._add(f"flight/{key}_rms", speed.square())
@@ -108,7 +125,8 @@ class PhysicalDiagnostics:
             "control/applied_thrust_mean": motors.wrench[:, 0],
             "control/applied_moment_mean": norm(motors.wrench[:, 1:], dim=1),
             "control/net_force_mean": norm(applied_force, dim=1),
-            "control/bounded_fraction": (motors.applied != task.Forces).any(dim=1),
+            "control/bounded_fraction": bounded,
+            "control/correction_l2_mean": correction,
             "control/gyro_roll_mean": motors.gyro[:, 0],
             "control/gyro_pitch_mean": motors.gyro[:, 1],
             "control/gyro_norm_mean": norm(motors.gyro, dim=1),
@@ -174,6 +192,14 @@ class PhysicalDiagnostics:
         result = {"physical/transitions": n, "physical/completed_episodes": completed,
                   "physical/navigation/starts": starts}
         result["physical/navigation/hover_seconds_max"] = values["peak/hover_seconds"]
+        result["physical/control/correction_l2_max"] = values["peak/correction"]
+        successes = int(values["outcome/success/count"])
+        clean = int(values["clean_successes"])
+        result["physical/success/violation_free_count"] = clean
+        result["physical/success/with_violation_count"] = successes - clean
+        result["physical/success/with_correction_count"] = int(values["assisted_successes"])
+        if successes:
+            result["physical/success/violation_free_fraction"] = clean / successes
         result["physical/disturbance/wind_speed_max"] = values["peak/wind_speed"]
         result["physical/system_reward/mean"] = values["system_reward"] / n
         result["physical/system_reward/reconstruction_error_max"] = values["peak/system_error"]
@@ -200,7 +226,10 @@ class PhysicalDiagnostics:
         for agent in self.returns:
             result[f"reward_components/{agent}/reconstruction_error_max"] = values.pop("peak/" + agent)
         for key, value in values.items():
-            if key.startswith(("termination/", "outcome/")):
+            if key.startswith("request/"):
+                result["physical/" + key] = int(value)
+                result["physical/" + key.removesuffix("count") + "fraction"] = value / n
+            elif key.startswith(("termination/", "outcome/")):
                 result["physical/" + key] = int(value)
                 if completed:
                     result["physical/" + key.removesuffix("count") + "fraction"] = value / completed

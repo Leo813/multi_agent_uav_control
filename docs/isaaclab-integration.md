@@ -39,12 +39,18 @@ live in `uav_control.tasks.quadcopter_SARL` and `quadcopter_MARL` respectively.
 
 | Gymnasium ID | Environment / configuration | Learner | Observations / actions |
 | --- | --- | --- | --- |
-| `UAV-Control-Quadcopter-SARL-v0` | `QuadcopterEnvSARL` / `QuadcopterEnvCfgSARL` | PPO | 15 / 4 |
-| `UAV-Control-Quadcopter-MARL-v0` | `QuadcopterEnvMARL` / `QuadcopterEnvCfgMARL` | MAPPO | Translation 21 / 4, Yaw 10 / 1 |
+| `UAV-Control-Quadcopter-SARL-v0` | `QuadcopterEnvSARL` / `QuadcopterEnvCfgSARL` | PPO | 19 / 4 |
+| `UAV-Control-Quadcopter-MARL-v0` | `QuadcopterEnvMARL` / `QuadcopterEnvCfgMARL` | MAPPO | Translation 25 / 4, Yaw 16 / 1 |
 
-Both MARL critics receive 31 inputs in Translation-then-Yaw order. The Yaw
+Both MARL critics receive 41 inputs in Translation-then-Yaw order. The Yaw
 actor receives projected gravity (3), body-frame goal displacement (3),
-signed body z angular velocity (1, rad/s) and noisy aerodynamic force (3).
+signed body z angular velocity (1, rad/s), noisy aerodynamic force (3),
+signed body x and y angular velocities (2, rad/s) and motor feedback (4).
+SARL and Translation keep their prior 15 and 21 features respectively.
+All actors end with T1–T4 from the last physically applied allocation divided
+by the configured maximum per motor. These values lie in [0, 1]. Reset rows
+read four zeros even after automatic termination. Other rows retain their
+own history. Both agents still act simultaneously.
 Channel 6 (zero-based) distinguishes opposite spins, even when the goal
 and gravity are aligned with the body axis. It uses the current post-physics
 state after any resets. There is no heading target. Native
@@ -61,9 +67,9 @@ memory; collectors own copies needed for learning.
 
 | Native API (`N` environments) | Workflow API |
 | --- | --- |
-| SARL `reset() -> ({"policy": [N,15]}, extras)` | `[N,15]` tensor |
+| SARL `reset() -> ({"policy": [N,19]}, extras)` | `[N,19]` tensor |
 | SARL five-tuple `step([N,4])` | `StepResult`, raw rewards `[N]`, separate boolean termination/truncation `[N]` |
-| MARL `reset() -> (agent_observations, extras)` | `MultiObservation`, local `[N,21]` / `[N,10]`, state `[N,31]` |
+| MARL `reset() -> (agent_observations, extras)` | `MultiObservation`, local `[N,25]` / `[N,16]`, state `[N,41]` |
 | MARL five-tuple `step({Translation:[N,4], Yaw:[N,1]})` | `MultiStepResult`, separate raw rewards and flags for each agent |
 
 The version-specific source contracts are:
@@ -151,10 +157,12 @@ yaw inertia and four offset masses. A native torque probe agreed within 0.05%.
 The retained plus mixer (0.05 m arm, 0.006 m yaw coefficient) models a net
 wrench. The asset's X layout has 0.031 m horizontal offsets on each axis.
 
-Each vectorized request is checked before bounding. The episode ends if
+Each vectorized request is checked before bounding. In strict mode the episode ends if
 any requested rotor force falls outside [0, 0.16] N or differs from its
 previous applied force by more than 0.10 N (5 N/s × 20 ms). Only the first
-command skips the rate check. Applied forces satisfy both active limits.
+command skips the rate check. Recovery mode records the same violations
+and continues unless another boundary is reached. Both modes enforce
+the same applied force and rate bounds.
 The simulator receives the resulting body wrench plus drag.
 Smoothing rewards use requests. Altitude bounds are 0.05 and 3.5 m.
 See [control settings](training-workflow.md#control-settings) and
@@ -177,7 +185,7 @@ The 3 s default is an engineering choice resolving a historical timestep
 ambiguity. It gives 150 control steps at 0.02 s within a 0.25 m radius.
 This tests occupancy alone, without velocity or attitude conditions.
 
-At the threshold, a physical violation takes priority and suppresses the
+At the threshold, a physical failure under the selected mode takes priority and suppresses the
 bonus. Otherwise the episode terminates successfully and pays 200 once
 (100 to each MARL agent). Timeouts retain their independent truncation flag,
 including at success. Both tasks default to the legacy distance curve
@@ -185,11 +193,11 @@ centered at 2 m. The refined profile uses the same physical termination
 mask to penalize failure once, including when it coincides with timeout
 or the goal threshold. A timeout alone incurs no failure penalty.
 See [configuration](training-workflow.md#goal-and-reward-settings) and
-[system reward](physical-diagnostics.md#reward-components). SARL dimensions
-remain compatible. Native resume and evaluation reject nine-input Yaw
-checkpoints. Evaluate them using their original revision (for example
-`00bdd849` for 8F.1) and saved config. Legacy preserves the reward formula
-and allocation. The new MARL inputs still change learning under legacy.
+[system reward](physical-diagnostics.md#reward-components). Native resume
+and evaluation reject older dimensions, including 15-input SARL and
+9- or 10-input Yaw. Evaluate historical policies with their saved config
+and originating revision (for example `75a46f24` for 8F.3A). There is no
+weight or normalizer conversion. Legacy retains its reward formula.
 
 ## Limitations and validation
 

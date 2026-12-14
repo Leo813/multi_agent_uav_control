@@ -60,7 +60,7 @@ class QuadcopterEnvCfgSARL(DirectRLEnvCfg):
     decimation = 2
     action_space = 4
     # observation_space = 12
-    observation_space = 15
+    observation_space = 19
     state_space = 0
     debug_vis = True
     randomize_initial_age: bool = False
@@ -143,6 +143,8 @@ class QuadcopterEnvSARL(DirectRLEnv):
             del self._episode_sums["ang_vel"]
             for key in ("ang_vel_xy", "ang_vel_z", "time_penalty", "failure_penalty"):
                 self._episode_sums[key] = torch.zeros(self.num_envs, device=self.device)
+            if cfg.rewards.motor_violation_penalty:
+                self._episode_sums["motor_violation"] = torch.zeros(self.num_envs, device=self.device)
         # Get specific body indices
         self._body_id = self._robot.find_bodies("body")[0]
         self._robot_mass = self._robot.root_physx_view.get_masses()[0].sum()
@@ -345,6 +347,7 @@ class QuadcopterEnvSARL(DirectRLEnv):
                 # self.o_b2.squeeze(dim=1),
                 # Noisy body-frame drag force
                 self.external_forces + noise,
+                self.actuators.applied / self.cfg.control.max_motor_force,
             ],
             dim=-1,
         )

@@ -23,9 +23,9 @@ class _Mock:
         self.limits = {a: 2 + i + self.indices % 3 for i, a in enumerate(self.agents)}
         self.reset_calls = self.steps = 0
         self.closed = False
-        self.obs = ({'Translation': torch.zeros(num_envs, 21, dtype=dtype),
-                     'Yaw': torch.zeros(num_envs, 10, dtype=dtype)} if multi else torch.zeros(num_envs, 15, dtype=dtype))
-        self.states = torch.zeros(num_envs, 31, dtype=dtype) if multi else None
+        self.obs = ({'Translation': torch.zeros(num_envs, 25, dtype=dtype),
+                     'Yaw': torch.zeros(num_envs, 16, dtype=dtype)} if multi else torch.zeros(num_envs, 19, dtype=dtype))
+        self.states = torch.zeros(num_envs, 41, dtype=dtype) if multi else None
         self.last_actions = None
 
     def _refresh(self):

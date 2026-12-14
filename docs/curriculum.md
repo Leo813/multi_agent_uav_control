@@ -80,7 +80,11 @@ Each child runs sequentially in the current interpreter through the native
 launcher. A new run optionally accepts `--checkpoint PATH` for a trusted,
 compatible learner. Its saved network and learner settings supply defaults,
 and conflicting overrides fail. Use the originating physical settings where
-needed, since checkpoints omit them. Nine-input Yaw checkpoints are incompatible.
+needed, since checkpoints omit them. Historical 15-input SARL and 9- or
+10-input Yaw checkpoints require the originating revision.
+Set `common.control.request_violation_mode` once for the run. The hybrid
+gate counts positional successes even when recovery intervenes. Use separate
+[strict evaluations](training-workflow.md#control-settings) to assess feasibility.
 [Native resume](training-workflow.md#checkpoint-contents-and-resume) retains
 weights, Adam state, adaptive rates, normalizers, training RNG and cumulative
 progress. Every block starts fresh episodes. The first stage budget counts

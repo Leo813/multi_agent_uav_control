@@ -27,19 +27,19 @@ def test_signed_body_rate_before_shared_force_and_after_partial_reset():
     task.cfg.wind = type(task.cfg.wind)(force_observation_std=0.)
     obs = adapter.step(commands(True)).observations
     yaw, translation = obs.observations["Yaw"], obs.observations["Translation"]
-    assert yaw.shape == (2, 10) and translation.shape == (2, 21)
+    assert yaw.shape == (2, 16) and translation.shape == (2, 25)
     assert yaw[:, 6].tolist() == [-3., 3.]
     assert (yaw[0] != yaw[1]).nonzero().flatten().tolist() == [6]
     assert torch.equal(yaw[:, :6], translation[:, 6:12])
-    assert torch.equal(yaw[:, -3:], translation[:, -3:])
+    assert torch.equal(yaw[:, 7:10], translation[:, 18:21])
     assert torch.equal(yaw[:, 6], translation[:, 5])
     assert torch.equal(obs.states, torch.cat((translation, yaw), dim=1))
     task.episode_length_buf[0] = task.max_episode_length - 1
     post = adapter.step(commands(True)).observations
     assert task.reset_buf.tolist() == [True, False]
     assert post.observations["Yaw"][:, 6].tolist() == [0., 3.]
-    assert post.states.shape == (2, 31)
-    assert torch.equal(post.states[:, 27], post.states[:, 5])
+    assert post.states.shape == (2, 41)
+    assert torch.equal(post.states[:, 31], post.states[:, 5])
 
 
 def test_old_native_contract_rejected():
@@ -47,13 +47,13 @@ def test_old_native_contract_rejected():
     native.obs["Yaw"] = torch.zeros(2, 9)
     with pytest.raises(ValueError, match="shape"):
         IsaacLabMARLAdapter(native).reset()
-    native.obs["Yaw"] = torch.zeros(2, 10)
+    native.obs["Yaw"] = torch.zeros(2, 16)
     native.state = lambda: torch.zeros(2, 30)
-    with pytest.raises(ValueError, match="31"):
+    with pytest.raises(ValueError, match="41"):
         IsaacLabMARLAdapter(native).reset()
     models = {a: ActorCritic(NetworkConfig(width, actions, (32, 32), shared=False, critic_observation_dim=30))
               for a, width, actions in (("Translation", 21, 4), ("Yaw", 9, 1))}
-    with pytest.raises(ValueError, match="9 Yaw inputs.*10 Yaw inputs.*31"):
+    with pytest.raises(ValueError, match="9 Yaw inputs.*16 Yaw inputs.*41"):
         validate_learner("MARL", MAPPOLearner(models))
 
 

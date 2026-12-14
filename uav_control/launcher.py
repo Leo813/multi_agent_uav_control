@@ -86,19 +86,22 @@ def validate_learner(task, learner):
     from .ppo import PPOLearner
 
     if task == "SARL" and isinstance(learner, PPOLearner):
-        models = [(learner.model, learner.config, 15, 4, None)]
+        models = [(learner.model, learner.config, 19, 4, None)]
     elif task == "MARL" and isinstance(learner, MAPPOLearner):
-        if learner.models["Yaw"].config.observation_dim == 9:
-            raise ValueError("Incompatible MARL checkpoint with 9 Yaw inputs. This task requires 10 Yaw inputs "
-                             "and a 31-dimensional critic state. Use the originating revision or train fresh.")
-        models = [(learner.models[a], learner.configs[a], obs, act, 31)
-                  for a, obs, act in (("Translation", 21, 4), ("Yaw", 10, 1))]
+        yaw = learner.models["Yaw"].config.observation_dim
+        if yaw != 16:
+            raise ValueError(f"Incompatible MARL checkpoint with {yaw} Yaw inputs. Expected 25 Translation "
+                             "and 16 Yaw inputs with a 41-dimensional critic. Use the originating revision or train fresh.")
+        models = [(learner.models[a], learner.configs[a], obs, act, 41)
+                  for a, obs, act in (("Translation", 25, 4), ("Yaw", 16, 1))]
     else:
         raise ValueError("Checkpoint learner does not match the selected task")
     for model, config, obs, act, state in models:
         c = model.config
         if (c.observation_dim, c.action_dim, c.critic_observation_dim) != (obs, act, state):
-            raise ValueError("Checkpoint network dimensions do not match the selected task")
+            raise ValueError(f"Checkpoint network dimensions do not match {task}. Expected {obs} inputs, "
+                             f"{act} actions and critic_observation_dim={state}. "
+                             "Use the originating revision for historical checkpoints or train fresh.")
         if config.bootstrap_truncations:
             raise ValueError("Native timeout bootstrapping requires unavailable final pre-reset inputs")
     if learner.dtype != torch.float32:
