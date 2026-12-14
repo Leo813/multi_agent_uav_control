@@ -242,6 +242,20 @@ Legacy CSV logging is off by default. To opt in, specify
 `--legacy-telemetry-dir outputs/legacy`. It is synchronous diagnostic output,
 with Windows-safe filenames; it is not a validated research data export.
 
+### Optional curriculum
+
+Run the [two-stage software check](examples/curriculum-smoke.json) from the
+repository root in the prepared environment. Choose a new output directory.
+
+```powershell
+python -m uav_control.curriculum examples/curriculum-smoke.json --run-dir outputs/check
+```
+
+This starts headless SARL, continues its checkpoint across two one-update
+stages and evaluates each checkpoint briefly. It checks execution only.
+See [curriculum training](docs/curriculum.md) for MARL, hybrid gates, recovery,
+explicit budget extensions and stage-local learning curves.
+
 ## Mock workflow verification
 
 These commands use the existing CPU test `.venv` and run no simulator:

@@ -253,3 +253,7 @@ def main(argv=None):
         _run(args)
     finally:
         application.close()
+
+
+if __name__ == "__main__":
+    main()
