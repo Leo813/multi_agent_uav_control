@@ -8,14 +8,14 @@ and reuses PPO target preparation, losses, optimization, and scheduling.
 
 | Agent | Local actor input | Raw Gaussian action | Centralized critic input | Value |
 | --- | --- | --- | --- | --- |
-| Translation | [N,21] | [N,4] | [N,30] | [N] |
-| Yaw | [N,9] | [N,1] | [N,30] | [N] |
+| Translation | [N,21] | [N,4] | [N,31] | [N] |
+| Yaw | [N,10] | [N,1] | [N,31] | [N] |
 
 Each actor and critic has its own 32/32 ELU MLP. No parameters are shared between
 agents or between actor and critic. Each actor has a trainable state-independent
 log_std initialized to zero and clamped to [-20,2] for Gaussian evaluation.
 Mean heads are unsquashed; deterministic actions are means. Critic heads are
-scalar. Default parameter counts are 3,977 (Translation) and 3,491 (Yaw).
+scalar. Default parameter counts are 4,009 (Translation) and 3,555 (Yaw).
 
 `ActorCritic(NetworkConfig(..., shared=False, critic_observation_dim=S))` permits
 different local and critic inputs. `hidden_sizes` controls actor widths;
@@ -120,8 +120,10 @@ UAV references are pinned to
 [`bdd31df85cc47e07715442cdc3fe0057c798fb35`](https://github.com/YuHaoTsai/IsaacLab/tree/bdd31df85cc47e07715442cdc3fe0057c798fb35/source/isaaclab_tasks/isaaclab_tasks/direct/quadcopter_MARL):
 `quadcopter_MARL.py` blob `cca68159dfb68eb477b64f8c7fa18bcde6f46a02` and
 `agents/skrl_mappo_cfg.yaml` blob `a88144fa2ed1e4c2ab8437d3b7373e0e9ded1d4f`.
-The task returns distinct rewards. Its `possible_agents` order is Translation,
-Yaw; `state_space=-1` yields the 30-dimensional concatenation under
+The task returns distinct rewards. Adding signed body yaw rate to the local
+Yaw observation expands the original 30-dimensional state to 31. The
+`possible_agents` order remains Translation then Yaw. The native adapter
+uses the `state_space=-1` concatenation convention from
 [Isaac Lab 2.1.0 DirectMARLEnv.state()](https://github.com/isaac-sim/IsaacLab/blob/v2.1.0/source/isaaclab/isaaclab/envs/direct_marl_env.py)
 (blob `1a95f5b0e83fa063c465bbeccef7fe006b621e19`). The learner accepts an explicit
 state tensor; the native adapter supplies it in that order.

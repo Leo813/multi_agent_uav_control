@@ -63,8 +63,8 @@ def defaults(task):
     if task == "SARL":
         return {"policy": NetworkConfig(initial_log_std=-1.0)}, {"policy": PPOConfig()}
     if task == "MARL":
-        networks = {a: NetworkConfig(obs, act, (32, 32), shared=False, critic_observation_dim=30, initial_log_std=-1.0)
-                    for a, obs, act in (("Translation", 21, 4), ("Yaw", 9, 1))}
+        networks = {a: NetworkConfig(obs, act, (32, 32), shared=False, critic_observation_dim=31, initial_log_std=-1.0)
+                    for a, obs, act in (("Translation", 21, 4), ("Yaw", 10, 1))}
         return networks, {a: MAPPOConfig() for a in networks}
     raise ValueError("task must be SARL or MARL")
 

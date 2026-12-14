@@ -113,11 +113,21 @@ def restore_navigation_baseline(source):
 def class_fingerprints(source):
     if "class QuadcopterEnvSARL(" in source:
         logging = '''        if cfg.rewards.profile == "refined":
-            for key in ("time_penalty", "failure_penalty"):
+            del self._episode_sums["ang_vel"]
+            for key in ("ang_vel_xy", "ang_vel_z", "time_penalty", "failure_penalty"):
                 self._episode_sums[key] = torch.zeros(self.num_envs, device=self.device)
 '''
         assert source.count(logging) == 1
         source = source.replace(logging, "")
+    else:
+        for current, previous in (
+            ('observation_spaces = {"Translation": 21, "Yaw": 10}',
+             'observation_spaces = {"Translation": 21, "Yaw": 9}'),
+            ("                self._robot.data.root_com_ang_vel_b[:, 2:3],",
+             "                # T1~T4\n                # self.Forces,"),
+        ):
+            assert source.count(current) == 1
+            source = source.replace(current, previous)
     return baseline_fingerprints(restore_navigation_baseline(source))
 
 
@@ -214,6 +224,55 @@ def restore_legacy_navigation(source):
         assert source.count(current) == 1, current
         source = source.replace(current, previous)
 
+    restore('''    failure_penalty: float | None = None
+    angular_velocity_xy: float | None = None
+    angular_velocity_z: float | None = None
+''',
+            '''    failure_penalty: float | None = None
+''')
+    restore('''        for name in ("angular_velocity_xy", "angular_velocity_z"):
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, self.angular_velocity)
+        _validate_numbers(self, "rewards")
+        if not refined and (self.angular_velocity_xy != self.angular_velocity
+                            or self.angular_velocity_z != self.angular_velocity):
+            raise ValueError("rewards axis-specific angular penalties require the refined profile")
+        if max(self.angular_velocity_xy, self.angular_velocity_z) > 0:
+            raise ValueError("rewards angular penalties must be nonpositive")
+''',
+            '''        _validate_numbers(self, "rewards")
+''')
+    restore('''    terms = {"lin_vel": data.root_com_lin_vel_b.square().sum(dim=1) * cfg.linear_velocity * dt}
+    omega_sq = data.root_com_ang_vel_b.square()
+    if refined:
+        terms["ang_vel_xy"] = omega_sq[:, :2].sum(dim=1) * cfg.angular_velocity_xy * dt
+        terms["ang_vel_z"] = omega_sq[:, 2] * cfg.angular_velocity_z * dt
+    else:
+        terms["ang_vel"] = omega_sq.sum(dim=1) * cfg.angular_velocity * dt
+    terms.update({
+''',
+            '''    terms = {
+        "lin_vel": data.root_com_lin_vel_b.square().sum(dim=1) * cfg.linear_velocity * dt,
+        "ang_vel": data.root_com_ang_vel_b.square().sum(dim=1) * cfg.angular_velocity * dt,
+''')
+    restore('''        "goal": task.bonus,
+    })
+''',
+            '''        "goal": task.bonus,
+    }
+''')
+    restore('''    translation = {"lin_vel": terms["lin_vel"]}
+    angular = "ang_vel_xy" if "ang_vel_xy" in terms else "ang_vel"
+    translation[angular] = terms[angular]
+    translation.update(shared, goal=half)
+''',
+            '''    translation = dict(lin_vel=terms["lin_vel"], ang_vel=terms["ang_vel"], **shared, goal=half)
+''')
+    restore('''        yaw["ang_vel_z"] = terms["ang_vel_z"]
+        translation["time_penalty"] = yaw["time_penalty"] = terms["time_penalty"]
+''',
+            '''        translation["time_penalty"] = yaw["time_penalty"] = terms["time_penalty"]
+''')
     restore('''        if field.type in (bool, str):
 ''',
             '''        if field.type is bool:

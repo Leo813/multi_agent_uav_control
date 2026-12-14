@@ -250,6 +250,14 @@ and `failure_penalty` (−100 once per physical failure). Both must be zero
 for legacy. Explicit values override profile defaults, so remove old overrides
 when switching profiles. JSON nulls are invalid.
 
+For refined, `angular_velocity_xy` weights squared roll and pitch rates,
+and `angular_velocity_z` weights squared yaw rate. Each omitted coefficient
+inherits `angular_velocity` (default −0.01). An explicit axis value, including
+zero, overrides that fallback. Both effective values are saved. For example,
+`{"rewards":{"profile":"refined","angular_velocity_z":-0.005}}` halves the
+yaw cost. Legacy uses the single coefficient and rejects differing axis
+values. All three coefficients must be nonpositive.
+
 Radius (m), dwell time (s) and distance factor (1/m) must be positive.
 Distance offset (m), scale, progress weight and total raw bonus are
 nonnegative. Penalty weights are nonpositive. Success ends the episode,
@@ -373,8 +381,8 @@ device; flags and validity masks are boolean. Empty/misaligned data are rejected
 | PPO | [N,O] tensor (UAV default O=15) | [N,A] (default A=4) | `StepResult`: observations, rewards, terminated, truncated |
 | MAPPO | `MultiObservation(observations, states)` | Translation/Yaw mapping | `MultiStepResult`: next MultiObservation and per-agent rewards/flags |
 
-For MAPPO, local observation/action dimensions default to 21/4 and 9/1, shared
-states to [N,30]. States are supplied explicitly; workflow code never reconstructs
+For MAPPO, local observation/action dimensions default to 21/4 and 10/1, shared
+states to [N,31]. States are supplied explicitly; workflow code never reconstructs
 arbitrary global state. The native UAV adapter supplies Translation-then-Yaw
 state order. Both agents remain present in every row. Rewards and boundaries are
 preserved independently, and centralized critics never supply actor inputs.

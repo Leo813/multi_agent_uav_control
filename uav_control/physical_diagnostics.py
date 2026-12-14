@@ -82,14 +82,26 @@ class PhysicalDiagnostics:
         norm = torch.linalg.vector_norm
         wind_speed = norm(task.wind_vel, dim=1)
         self._peak("wind_speed", wind_speed)
+        linear = norm(data.root_com_lin_vel_b, dim=1)
+        rates = data.root_com_ang_vel_b
+        angular = norm(rates, dim=1)
+        roll_pitch = norm(rates[:, :2], dim=1)
+        yaw = rates[:, 2].abs()
+        for key, speed in (("linear_speed", linear), ("angular_speed", angular),
+                           ("roll_pitch_speed", roll_pitch), ("yaw_rate_abs", yaw)):
+            self._add(f"flight/{key}_rms", speed.square())
+            self._peak(f"flight/{key}_max", speed)
+            self._add(f"flight/in_goal/{key}_mean", speed * task.check)
         # Projected gravity is a unit vector in the body frame, down at level.
         samples = {
             "navigation/distance_mean": distance,
             "navigation/occupancy_fraction": task.check,
             "navigation/hover_seconds_mean": dwell,
             "flight/altitude_mean": data.root_link_pos_w[:, 2],
-            "flight/linear_speed_mean": norm(data.root_com_lin_vel_b, dim=1),
-            "flight/angular_speed_mean": norm(data.root_com_ang_vel_b, dim=1),
+            "flight/linear_speed_mean": linear,
+            "flight/angular_speed_mean": angular,
+            "flight/roll_pitch_speed_mean": roll_pitch,
+            "flight/yaw_rate_abs_mean": yaw,
             "flight/tilt_mean": torch.acos((-data.projected_gravity_b[:, 2]).clamp(-1, 1)),
             "control/requested_thrust_mean": task._thrust[:, 0, 2],
             "control/requested_moment_mean": norm(task._moment[:, 0], dim=1),
@@ -158,6 +170,7 @@ class PhysicalDiagnostics:
         self.transitions = 0
         completed = int(values.pop("completed_episodes"))
         starts = int(values.pop("starts"))
+        in_goal = int(values["navigation/occupancy_fraction"])
         result = {"physical/transitions": n, "physical/completed_episodes": completed,
                   "physical/navigation/starts": starts}
         result["physical/navigation/hover_seconds_max"] = values["peak/hover_seconds"]
@@ -195,6 +208,13 @@ class PhysicalDiagnostics:
                 count = completed if key.endswith("/episode_return_mean") else n
                 if count:
                     result[key] = value / count
+            elif key.startswith("peak/flight/"):
+                result["physical/" + key.removeprefix("peak/")] = value
+            elif key.startswith("flight/in_goal/"):
+                if in_goal:
+                    result["physical/" + key] = value / in_goal
+            elif key.startswith("flight/") and key.endswith("_rms"):
+                result["physical/" + key] = (value / n) ** 0.5
             elif key.startswith(("navigation/", "flight/", "control/", "disturbance/")):
                 result["physical/" + key] = value / n
         return result

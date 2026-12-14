@@ -77,10 +77,10 @@ class IsaacLabMARLAdapter(_Adapter):
                                 else (self.num_envs, dimensions[a]), boolean=boolean) for a in AGENTS}
 
     def _observations(self, observations):
-        local = self._mapping(observations, {"Translation": 21, "Yaw": 9})
+        local = self._mapping(observations, {"Translation": 21, "Yaw": 10})
         # v2.2.1 state() concatenates obs_dict in possible_agents order. The
         # constructor checks that order and state_space; no CPU round trip.
-        states = self._tensor(self.native.state(), (self.num_envs, 30))
+        states = self._tensor(self.native.state(), (self.num_envs, 31))
         return MultiObservation(local, states)
 
     def reset(self):

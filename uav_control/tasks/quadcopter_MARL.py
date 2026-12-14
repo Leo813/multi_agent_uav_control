@@ -70,7 +70,7 @@ class QuadcopterEnvCfgMARL(DirectMARLEnvCfg):
     ### ------------------------------------------
     #observation_space = 12
     # observation_spaces = {"Translation": 18, "Yaw": 12}
-    observation_spaces = {"Translation": 21, "Yaw": 9}
+    observation_spaces = {"Translation": 21, "Yaw": 10}
     state_space = -1
     debug_vis = True
     randomize_initial_age: bool = False
@@ -392,8 +392,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
                 # self._robot.data.root_com_ang_vel_b,
                 self._robot.data.projected_gravity_b,
                 desired_pos_b,
-                # T1~T4
-                # self.Forces,
+                self._robot.data.root_com_ang_vel_b[:, 2:3],
                 # Noisy body-frame drag force
                 self.external_forces + noise,
             ],

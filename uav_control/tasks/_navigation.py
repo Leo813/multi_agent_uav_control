@@ -51,6 +51,8 @@ class RewardConfig:
     profile: str = "legacy"
     time_penalty: float | None = None
     failure_penalty: float | None = None
+    angular_velocity_xy: float | None = None
+    angular_velocity_z: float | None = None
 
     def __post_init__(self):
         if self.profile not in ("legacy", "refined"):
@@ -61,7 +63,15 @@ class RewardConfig:
         for name, value in defaults.items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, value)
+        for name in ("angular_velocity_xy", "angular_velocity_z"):
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, self.angular_velocity)
         _validate_numbers(self, "rewards")
+        if not refined and (self.angular_velocity_xy != self.angular_velocity
+                            or self.angular_velocity_z != self.angular_velocity):
+            raise ValueError("rewards axis-specific angular penalties require the refined profile")
+        if max(self.angular_velocity_xy, self.angular_velocity_z) > 0:
+            raise ValueError("rewards angular penalties must be nonpositive")
         if not refined and (self.time_penalty or self.failure_penalty):
             raise ValueError("nonzero rewards.time_penalty and failure_penalty require the refined profile")
         if self.time_penalty > 0 or self.failure_penalty > 0:
@@ -106,15 +116,20 @@ def components(task):
         mapped = origin - torch.tanh(cfg.distance_factor * (distance - offset))
     else:
         mapped = 1 - torch.tanh(cfg.distance_factor * (distance - cfg.distance_offset))
-    terms = {
-        "lin_vel": data.root_com_lin_vel_b.square().sum(dim=1) * cfg.linear_velocity * dt,
-        "ang_vel": data.root_com_ang_vel_b.square().sum(dim=1) * cfg.angular_velocity * dt,
+    terms = {"lin_vel": data.root_com_lin_vel_b.square().sum(dim=1) * cfg.linear_velocity * dt}
+    omega_sq = data.root_com_ang_vel_b.square()
+    if refined:
+        terms["ang_vel_xy"] = omega_sq[:, :2].sum(dim=1) * cfg.angular_velocity_xy * dt
+        terms["ang_vel_z"] = omega_sq[:, 2] * cfg.angular_velocity_z * dt
+    else:
+        terms["ang_vel"] = omega_sq.sum(dim=1) * cfg.angular_velocity * dt
+    terms.update({
         "distance_to_goal": mapped * cfg.distance_reward_scale * dt,
         "encouraging": cfg.progress * (previous - distance) if refined else cfg.progress * (previous - distance) * dt,
         "thrust_smoothing": cfg.thrust_smoothing * (task._thrust[:, 0, 2] - task.last_thrust).square() * dt,
         "moment_smoothing": cfg.moment_smoothing * (task._moment[:, 0] - task.last_moment).square().sum(dim=1) * dt,
         "goal": task.bonus,
-    }
+    })
     if refined:
         terms["time_penalty"] = torch.full_like(distance, cfg.time_penalty * dt)
         terms["failure_penalty"] = task.physical_failure * cfg.failure_penalty
@@ -124,10 +139,14 @@ def components(task):
 def split_rewards(terms):
     shared = {key: terms[key] for key in ("distance_to_goal", "encouraging")}
     half = terms["goal"] * 0.5
-    translation = dict(lin_vel=terms["lin_vel"], ang_vel=terms["ang_vel"], **shared, goal=half)
+    translation = {"lin_vel": terms["lin_vel"]}
+    angular = "ang_vel_xy" if "ang_vel_xy" in terms else "ang_vel"
+    translation[angular] = terms[angular]
+    translation.update(shared, goal=half)
     yaw = dict(**shared, thrust_smoothing=terms["thrust_smoothing"],
                moment_smoothing=terms["moment_smoothing"], goal=half)
     if "time_penalty" in terms:
+        yaw["ang_vel_z"] = terms["ang_vel_z"]
         translation["time_penalty"] = yaw["time_penalty"] = terms["time_penalty"]
         translation["failure_penalty"] = yaw["failure_penalty"] = terms["failure_penalty"] * 0.5
     return translation, yaw

@@ -20,7 +20,7 @@ class NativeStandIn:
         self.cfg = SimpleNamespace(state_space=-1)
         self.reset_calls = self.steps = self.close_calls = 0
         self.obs = {a: torch.zeros(num_envs, width) for a, width in
-                    (("Translation", 21), ("Yaw", 9))} if multi else {"policy": torch.zeros(num_envs, 15)}
+                    (("Translation", 21), ("Yaw", 10))} if multi else {"policy": torch.zeros(num_envs, 15)}
 
     def reset(self):
         self.reset_calls += 1
@@ -66,7 +66,7 @@ def test_native_reset_step_ownership_and_boundaries(multi, num_envs):
     assert native.reset_calls == native.steps == 1
     assert adapter.device == torch.device("cpu")
     if multi:
-        assert obs.states.shape == (num_envs, 30)
+        assert obs.states.shape == (num_envs, 31)
         torch.testing.assert_close(result.observations.states[:, :21], native.obs["Translation"])
         torch.testing.assert_close(result.observations.states[:, 21:], native.obs["Yaw"])
         assert result.final_states is result.final_masks is None
@@ -100,7 +100,7 @@ def test_marl_requires_native_concatenation_order():
     with pytest.raises(ValueError, match="Translation/Yaw"):
         IsaacLabMARLAdapter(native)
     native.possible_agents.reverse()
-    native.cfg.state_space = 30
+    native.cfg.state_space = 31
     with pytest.raises(ValueError, match="state_space"):
         IsaacLabMARLAdapter(native)
 

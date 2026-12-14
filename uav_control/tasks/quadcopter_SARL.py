@@ -140,7 +140,8 @@ class QuadcopterEnvSARL(DirectRLEnv):
             ]
         }
         if cfg.rewards.profile == "refined":
-            for key in ("time_penalty", "failure_penalty"):
+            del self._episode_sums["ang_vel"]
+            for key in ("ang_vel_xy", "ang_vel_z", "time_penalty", "failure_penalty"):
                 self._episode_sums[key] = torch.zeros(self.num_envs, device=self.device)
         # Get specific body indices
         self._body_id = self._robot.find_bodies("body")[0]

@@ -88,8 +88,11 @@ def validate_learner(task, learner):
     if task == "SARL" and isinstance(learner, PPOLearner):
         models = [(learner.model, learner.config, 15, 4, None)]
     elif task == "MARL" and isinstance(learner, MAPPOLearner):
-        models = [(learner.models[a], learner.configs[a], obs, act, 30)
-                  for a, obs, act in (("Translation", 21, 4), ("Yaw", 9, 1))]
+        if learner.models["Yaw"].config.observation_dim == 9:
+            raise ValueError("Incompatible MARL checkpoint with 9 Yaw inputs. This task requires 10 Yaw inputs "
+                             "and a 31-dimensional critic state. Use the originating revision or train fresh.")
+        models = [(learner.models[a], learner.configs[a], obs, act, 31)
+                  for a, obs, act in (("Translation", 21, 4), ("Yaw", 10, 1))]
     else:
         raise ValueError("Checkpoint learner does not match the selected task")
     for model, config, obs, act, state in models:

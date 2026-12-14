@@ -45,6 +45,9 @@ All keys below have prefix `physical/`. Norms are Euclidean.
 | `bonus/count`, `bonus/fraction`, `bonus/amount_mean` | Nonzero payouts, fraction of all transitions paid and mean total raw bonus per payout. A configured zero bonus leaves success counts intact. |
 | `flight/altitude_mean` | World root-link z (m) after physics. |
 | `flight/linear_speed_mean`, `flight/angular_speed_mean` | Body-frame center-of-mass velocity norms after physics (m/s and rad/s). |
+| `flight/roll_pitch_speed_mean`, `flight/yaw_rate_abs_mean` | Mean body xy angular speed and mean absolute body z rate (rad/s). |
+| `flight/<speed>_rms`, `flight/<speed>_max` | Root mean square and peak over all transitions for `linear_speed`, `angular_speed`, `roll_pitch_speed` and `yaw_rate_abs`. |
+| `flight/in_goal/<speed>_mean` | Same four speeds averaged only over transitions strictly inside the goal, including terminal samples. Omitted when none qualify. Positional success alone does not establish a steady hover. |
 | `flight/tilt_mean` | Angle between body +z and world up (rad), from acos of the clamped negative body z component of projected unit gravity after physics. |
 | `control/<kind>_thrust_mean`, `control/<kind>_moment_mean` | Mean body z thrust (N) before drag and mean torque norm (N·m). Replace `<kind>` with `requested` or `applied` throughout. |
 | `control/net_force_mean` | Mean norm of applied thrust plus drag (N). Excludes gravity, contacts and other solver forces. |
@@ -106,7 +109,9 @@ SARL's `policy` receives every term. The last column specifies MARL recipients.
 | `failure_penalty` | Refined only, once on physical failure, −100 for SARL or −50 per MARL agent | Both |
 | `goal` | Once on successful termination, 200 for SARL or 100 per MARL agent. No h factor. | Both |
 | `lin_vel` | `−0.05 h` times squared body linear speed (m²/s²) | Translation |
-| `ang_vel` | `−0.01 h` times squared body angular speed (rad²/s²) | Translation |
+| `ang_vel` | Legacy only, `angular_velocity × h × (ωx² + ωy² + ωz²)` | Translation |
+| `ang_vel_xy` | Refined only, `angular_velocity_xy × h × (ωx² + ωy²)` | Translation |
+| `ang_vel_z` | Refined only, `angular_velocity_z × h × ωz²` | Yaw |
 | `thrust_smoothing` | `−1.5 h` times squared thrust change (N²) | Yaw |
 | `moment_smoothing` | `−1.5 h` times sum of squared moment changes ((N·m)²) | Yaw |
 
@@ -119,6 +124,8 @@ The legacy CSV command traces also represent requests.
 
 `physical/system_reward/mean` averages the raw SARL reward or the sum of
 MARL rewards minus one copy of distance, progress and (for refined) time per UAV transition.
+Both refined angular costs count once, just as in SARL. Each defaults to
+−0.01 times h times the corresponding squared body rate in rad²/s².
 `physical/system_reward/episode_return_mean` averages undiscounted totals
 over completed UAV episodes. `physical/system_reward/reconstruction_error_max`
 checks the largest absolute step difference against all unique weighted
