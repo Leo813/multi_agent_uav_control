@@ -121,7 +121,7 @@ def test_spawn_current_orientation_partial_reset_and_timeout(multi):
     adapter.step(commands(multi))
     assert not task.reset_buf.any()
     if multi:
-        assert task.state().shape == (2, 30)
+        assert task.state().shape == (2, 31)
         torch.testing.assert_close(task.obs["Translation"][0, 12:18], torch.tensor([0., 1., 0., -1., 0., 0.]))
     d.root_com_ang_vel_b[0] = 2.
     task._desired_pos_w[1, 0] += 1.

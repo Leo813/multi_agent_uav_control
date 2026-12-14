@@ -45,16 +45,16 @@ def rollout(learner, n=2):
 
 def test_default_architecture_and_reference_configuration():
     learner = MAPPOLearner()
-    for agent, obs, act, parameters in (("Translation", 21, 4, 3977), ("Yaw", 9, 1, 3491)):
+    for agent, obs, act, parameters in (("Translation", 21, 4, 4009), ("Yaw", 10, 1, 3555)):
         model = learner.models[agent]
         assert sum(p.numel() for p in model.parameters()) == parameters
-        assert model.config.critic_observation_dim == 30 and not model.config.shared
+        assert model.config.critic_observation_dim == 31 and not model.config.shared
         assert [x.out_features for x in model.policy_trunk if isinstance(x, torch.nn.Linear)] == [32, 32]
         assert [x.out_features for x in model.value_trunk if isinstance(x, torch.nn.Linear)] == [32, 32]
         assert sum(isinstance(x, torch.nn.ELU) for x in model.policy_trunk) == 2
         sample = learner.act(agent, torch.ones(3, obs))
         assert sample.actions.shape == (3, act) and sample.log_probs.shape == (3,)
-        assert learner.predict_values(agent, torch.ones(3, 30)).shape == (3,)
+        assert learner.predict_values(agent, torch.ones(3, 31)).shape == (3,)
         config = learner.configs[agent]
         assert (config.horizon, config.learning_epochs, config.mini_batches) == (16, 8, 2)
         assert (config.learning_rate, config.kl_threshold, config.reward_scale) == (3e-4, 0.008, 0.01)
@@ -82,7 +82,7 @@ def test_actor_only_inference_and_analytic_log_probabilities():
         torch.testing.assert_close(learner.act(agent, obs[:1], deterministic=True).log_probs,
                                    step.log_probs[:1])
         with pytest.raises(TypeError):
-            learner.act(agent, obs, critic_states=torch.ones(2, 30))
+            learner.act(agent, obs, critic_states=torch.ones(2, 31))
 
 
 def test_separate_actor_critic_gradients_and_centralized_information():

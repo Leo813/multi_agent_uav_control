@@ -233,12 +233,30 @@ Both tasks accept the same optional top-level objects. These are the defaults.
     "terminate_on_success": true
   },
   "rewards": {
+    "profile": "legacy", "time_penalty": 0.0, "failure_penalty": 0.0,
     "distance_reward_scale": 20.0, "distance_factor": 0.75, "distance_offset": 2.0,
     "progress": 0.8, "linear_velocity": -0.05, "angular_velocity": -0.01,
     "thrust_smoothing": -1.5, "moment_smoothing": -1.5
   }
 }
 ```
+
+Omitting `profile` selects `legacy`. Use `{"rewards":{"profile":"refined"}}`
+to select the zero-at-goal distance penalty and change four defaults.
+The distance offset becomes 0 m and progress pays 10 per metre of approach
+without a timestep factor. Legacy progress multiplies the distance change by
+0.8 **and** the control interval. Refined adds `time_penalty` (−1 per second)
+and `failure_penalty` (−100 once per physical failure). Both must be zero
+for legacy. Explicit values override profile defaults, so remove old overrides
+when switching profiles. JSON nulls are invalid.
+
+For refined, `angular_velocity_xy` weights squared roll and pitch rates,
+and `angular_velocity_z` weights squared yaw rate. Each omitted coefficient
+inherits `angular_velocity` (default −0.01). An explicit axis value, including
+zero, overrides that fallback. Both effective values are saved. For example,
+`{"rewards":{"profile":"refined","angular_velocity_z":-0.005}}` halves the
+yaw cost. Legacy uses the single coefficient and rejects differing axis
+values. All three coefficients must be nonpositive.
 
 Radius (m), dwell time (s) and distance factor (1/m) must be positive.
 Distance offset (m), scale, progress weight and total raw bonus are
@@ -363,8 +381,8 @@ device; flags and validity masks are boolean. Empty/misaligned data are rejected
 | PPO | [N,O] tensor (UAV default O=15) | [N,A] (default A=4) | `StepResult`: observations, rewards, terminated, truncated |
 | MAPPO | `MultiObservation(observations, states)` | Translation/Yaw mapping | `MultiStepResult`: next MultiObservation and per-agent rewards/flags |
 
-For MAPPO, local observation/action dimensions default to 21/4 and 9/1, shared
-states to [N,30]. States are supplied explicitly; workflow code never reconstructs
+For MAPPO, local observation/action dimensions default to 21/4 and 10/1, shared
+states to [N,31]. States are supplied explicitly; workflow code never reconstructs
 arbitrary global state. The native UAV adapter supplies Translation-then-Yaw
 state order. Both agents remain present in every row. Rewards and boundaries are
 preserved independently, and centralized critics never supply actor inputs.

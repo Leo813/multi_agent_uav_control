@@ -17,11 +17,13 @@ Success requires 3 continuous seconds strictly inside a radius of 0.25 m.
 | Selection | Learner | Local observations / actions | Gymnasium ID |
 | --- | --- | --- | --- |
 | SARL | PPO | 15 / 4 | `UAV-Control-Quadcopter-SARL-v0` |
-| MARL | MAPPO | Translation 21 / 4; Yaw 9 / 1 | `UAV-Control-Quadcopter-MARL-v0` |
+| MARL | MAPPO | Translation 21 / 4, Yaw 10 / 1 | `UAV-Control-Quadcopter-MARL-v0` |
 
 MARL means two policies controlling **one quadcopter**. Separate critics receive
-the 30-dimensional Translation-then-Yaw state. Actors use only their assigned
-observations. Importing `uav_control` does not load a simulator.
+the 31-dimensional Translation-then-Yaw state. Yaw observes its signed body-axis
+rotation rate. Earlier nine-input Yaw checkpoints require their originating
+revision and configuration. Start fresh for the current MARL task.
+Importing `uav_control` does not load a simulator.
 
 ## Prepared Isaac Lab environment
 
@@ -186,7 +188,13 @@ zero. Both tasks apply [bounded rotor commands](docs/isaaclab-integration.md#con
 and terminate on infeasible requests. Fresh native policies start with
 Gaussian log standard deviation −1. For equal-transition comparisons use
 `physical/system_reward/mean` and `physical/system_reward/episode_return_mean`.
-Summing MARL learner returns would count distance and progress twice.
+Summing MARL learner returns counts shared terms twice. Rewards default to
+`legacy`. To opt in, pass a JSON file containing `{"rewards":{"profile":"refined"}}`
+via `--config`. Compare [profiles](docs/training-workflow.md#goal-and-reward-settings)
+using success, occupancy, dwell time and distance.
+Refined assigns roll/pitch costs to Translation and yaw costs to Yaw.
+Positional success can include rapid rotation. Check the
+[in-goal speed metrics](docs/physical-diagnostics.md) when assessing stability.
 At 512 environments, 80 SARL updates or 120 MARL updates each collect 983,040
 system transitions with the default horizons.
 

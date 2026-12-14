@@ -24,8 +24,8 @@ class _Mock:
         self.reset_calls = self.steps = 0
         self.closed = False
         self.obs = ({'Translation': torch.zeros(num_envs, 21, dtype=dtype),
-                     'Yaw': torch.zeros(num_envs, 9, dtype=dtype)} if multi else torch.zeros(num_envs, 15, dtype=dtype))
-        self.states = torch.zeros(num_envs, 30, dtype=dtype) if multi else None
+                     'Yaw': torch.zeros(num_envs, 10, dtype=dtype)} if multi else torch.zeros(num_envs, 15, dtype=dtype))
+        self.states = torch.zeros(num_envs, 31, dtype=dtype) if multi else None
         self.last_actions = None
 
     def _refresh(self):

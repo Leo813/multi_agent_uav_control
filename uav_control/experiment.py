@@ -63,8 +63,8 @@ def defaults(task):
     if task == "SARL":
         return {"policy": NetworkConfig(initial_log_std=-1.0)}, {"policy": PPOConfig()}
     if task == "MARL":
-        networks = {a: NetworkConfig(obs, act, (32, 32), shared=False, critic_observation_dim=30, initial_log_std=-1.0)
-                    for a, obs, act in (("Translation", 21, 4), ("Yaw", 9, 1))}
+        networks = {a: NetworkConfig(obs, act, (32, 32), shared=False, critic_observation_dim=31, initial_log_std=-1.0)
+                    for a, obs, act in (("Translation", 21, 4), ("Yaw", 10, 1))}
         return networks, {a: MAPPOConfig() for a in networks}
     raise ValueError("task must be SARL or MARL")
 
@@ -115,6 +115,8 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     resolved = {"task": task, "runtime": runtime}
     for section, schema in (("control", ControlLimits), ("goal", GoalConfig), ("rewards", RewardConfig)):
         supplied = _object(document.get(section, {}), (f.name for f in fields(schema)), section)
+        if section == "rewards" and any(value is None for value in supplied.values()):
+            raise ValueError("rewards fields cannot be null")
         resolved[section] = asdict(schema(**supplied))
     supplied = _object(document.get("scenario", {}), (f.name for f in fields(ScenarioConfig)), "scenario")
     if any(value is None for value in supplied.values()):
