@@ -70,7 +70,7 @@ class QuadcopterEnvCfgMARL(DirectMARLEnvCfg):
     ### ------------------------------------------
     #observation_space = 12
     # observation_spaces = {"Translation": 18, "Yaw": 12}
-    observation_spaces = {"Translation": 21, "Yaw": 10}
+    observation_spaces = {"Translation": 25, "Yaw": 16}
     state_space = -1
     debug_vis = True
     randomize_initial_age: bool = False
@@ -368,6 +368,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
 
         noise = torch.zeros_like(self.external_forces).normal_(0.0, self.cfg.wind.force_observation_std)
 
+        motors = self.actuators.applied / self.cfg.control.max_motor_force
         # The controller used the pre-step orientation. Read current body axes
         # after physics and any automatic resets (columns of body-to-world R).
         rotation = matrix_from_quat(self._robot.data.root_link_quat_w)
@@ -382,6 +383,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
                 rotation[:, :, 1],
                 # Noisy body-frame drag force
                 self.external_forces + noise,
+                motors,
             ],
             dim=-1,
         )
@@ -395,6 +397,8 @@ class QuadcopterEnvMARL(DirectMARLEnv):
                 self._robot.data.root_com_ang_vel_b[:, 2:3],
                 # Noisy body-frame drag force
                 self.external_forces + noise,
+                self._robot.data.root_com_ang_vel_b[:, :2],
+                motors,
             ],
             dim=-1,
         )

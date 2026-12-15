@@ -20,9 +20,14 @@ class ControlLimits:
     thrust_to_weight: float = 1.9
     roll_pitch_moment: float = 0.002
     yaw_moment: float = 0.0005
+    request_violation_mode: str = "strict"
 
     def __post_init__(self):
+        if self.request_violation_mode not in ("strict", "recovery"):
+            raise ValueError("control.request_violation_mode must be strict or recovery")
         for field in fields(self):
+            if field.type is str:
+                continue
             value = getattr(self, field.name)
             if type(value) not in (int, float) or not abs(value) <= torch.finfo(torch.float32).max:
                 raise ValueError(f"control.{field.name} must be a finite float32 number")
@@ -89,7 +94,11 @@ class Actuators:
         self.first.zero_()
 
     def failure_reasons(self, altitude):
-        return dict(self.violations, minimum_altitude=altitude < self.limits.min_altitude,
+        # Preserve raw request flags independently of the masks that end episodes.
+        reasons = self.violations
+        if self.limits.request_violation_mode == "recovery":
+            reasons = {key: torch.zeros_like(mask) for key, mask in reasons.items()}
+        return dict(reasons, minimum_altitude=altitude < self.limits.min_altitude,
                     maximum_altitude=altitude > self.limits.max_altitude)
 
     def write(self, robot, body_ids, external_forces):

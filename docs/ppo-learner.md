@@ -6,11 +6,11 @@ under `uav_control/`; importing the base package does not load PyTorch.
 
 ## Configuration and architecture
 
-`networks.NetworkConfig` defaults to 15 observations, four actions, a shared
+`networks.NetworkConfig` defaults to 19 observations, four actions, a shared
 64/64 ELU trunk, distinct linear mean/value heads, and a trainable,
 state-independent log-standard-deviation vector initialized to zero. This
 implements the shared hidden representation intended by `models.separate: False`
-in the UAV configuration. It has 5,513 parameters. Linear layers retain PyTorch's
+in the UAV configuration. It has 5,769 parameters. Linear layers retain PyTorch's
 default initialization; there are no recurrent layers, dropout, or output bounds.
 
 Observation/action dimensions, hidden widths (including no hidden layers), ELU /

@@ -23,8 +23,8 @@ def make_learner(multi=False, *, seed=19, normalize=True, bootstrap=False, horiz
     common = dict(horizon=horizon, learning_epochs=2, mini_batches=2, bootstrap_truncations=bootstrap,
                   normalize_observations=normalize, normalize_values=normalize, shuffle_minibatches=shuffle)
     if multi:
-        models = {a: ActorCritic(NetworkConfig(o, d, (8,), shared=False, critic_observation_dim=31))
-                  for a, o, d in (('Translation', 21, 4), ('Yaw', 10, 1))}
+        models = {a: ActorCritic(NetworkConfig(o, d, (8,), shared=False, critic_observation_dim=41))
+                  for a, o, d in (('Translation', 25, 4), ('Yaw', 16, 1))}
         return MAPPOLearner(models, {a: MAPPOConfig(normalize_states=normalize, **common) for a in AGENTS})
     return PPOLearner(ActorCritic(NetworkConfig(hidden_sizes=(8,))), PPOConfig(**common))
 
@@ -124,8 +124,8 @@ def test_final_pre_reset_values_not_post_reset_values(multi, bootstrap):
     # Linear centralized/local values V(x)=x[0] with no normalization.
     if multi:
         for a in AGENTS:
-            model = ActorCritic(NetworkConfig(21 if a == 'Translation' else 10, 4 if a == 'Translation' else 1,
-                                               (), shared=False, critic_observation_dim=31))
+            model = ActorCritic(NetworkConfig(25 if a == 'Translation' else 16, 4 if a == 'Translation' else 1,
+                                               (), shared=False, critic_observation_dim=41))
             learner.models[a] = model
     else:
         learner.model = ActorCritic(NetworkConfig(hidden_sizes=()))

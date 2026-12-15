@@ -65,6 +65,24 @@ They include terminal intervals before reset. The new reset reading contributes
 no extra transition. Average vector magnitudes generally do not add up to
 the average actual wind speed.
 
+### Actuator intervention
+
+The following keys use the `physical/` prefix. Each request count is a count
+of UAV transitions, regardless of how many rotors violated the same bound.
+
+| Key | Denominator or unit |
+| --- | --- |
+| `request/<name>/count`, `request/<name>/fraction` | Raw request flags in either mode. Use the motor reason names below or `any` for their union. Fractions divide by all transitions, including rate-exempt first steps. |
+| `control/bounded_fraction` | Fraction of all transitions with any actual correction, counted once even for overlapping flags. |
+| `control/correction_l2_mean`, `control/correction_l2_max` | Mean and peak Euclidean norm of the four requested minus applied forces (N), including zero corrections. |
+| `success/violation_free_count`, `success/with_violation_count` | Positional successes with zero or at least one request violation over the complete episode. |
+| `success/violation_free_fraction` | Violation-free successes divided by all successes. Omitted if there are none. For a rate over all completions divide `violation_free_count` by `completed_episodes`. |
+| `success/with_correction_count` | Successful episodes with at least one actual intervention, measured independently of violation flags. |
+
+Episode histories survive reporting windows until the individual row resets.
+Recovery leaves the three motor termination masks false. Inspect `request/`
+for violations and `termination/` for conditions that actually end episodes.
+
 ### Termination reasons
 
 `physical/termination/<name>/count` counts rows matching the condition.
@@ -107,6 +125,7 @@ SARL's `policy` receives every term. The last column specifies MARL recipients.
 | `encouraging` | Legacy `0.8 h (Dprev − D)`, refined `10 (Dprev − D)` | Both |
 | `time_penalty` | Refined only, `−1 h` on every step | Both |
 | `failure_penalty` | Refined only, once on physical failure, −100 for SARL or −50 per MARL agent | Both |
+| `motor_violation` | Enabled for a nonzero refined coefficient. Sum of squared rotor corrections normalized by maximum force, multiplied by the coefficient once per step without a timestep factor. | Half per agent, once in the system return |
 | `goal` | Once on successful termination, 200 for SARL or 100 per MARL agent. No h factor. | Both |
 | `lin_vel` | `−0.05 h` times squared body linear speed (m²/s²) | Translation |
 | `ang_vel` | Legacy only, `angular_velocity × h × (ωx² + ωy² + ωz²)` | Translation |

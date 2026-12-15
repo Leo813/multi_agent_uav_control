@@ -53,6 +53,7 @@ class RewardConfig:
     failure_penalty: float | None = None
     angular_velocity_xy: float | None = None
     angular_velocity_z: float | None = None
+    motor_violation_penalty: float = 0.0
 
     def __post_init__(self):
         if self.profile not in ("legacy", "refined"):
@@ -67,6 +68,10 @@ class RewardConfig:
             if getattr(self, name) is None:
                 object.__setattr__(self, name, self.angular_velocity)
         _validate_numbers(self, "rewards")
+        if self.motor_violation_penalty > 0:
+            raise ValueError("rewards.motor_violation_penalty must be nonpositive")
+        if not refined and self.motor_violation_penalty:
+            raise ValueError("Nonzero rewards.motor_violation_penalty requires the refined profile")
         if not refined and (self.angular_velocity_xy != self.angular_velocity
                             or self.angular_velocity_z != self.angular_velocity):
             raise ValueError("rewards axis-specific angular penalties require the refined profile")
@@ -98,7 +103,8 @@ def advance(task, timeout):
     terminated = failure | success
     diagnostics = getattr(task, "_physical_diagnostics", None)
     if diagnostics is not None:
-        diagnostics.boundaries(dict(reasons, goal_occupancy=threshold), failure, success, timeout)
+        diagnostics.boundaries(dict(reasons, goal_occupancy=threshold), failure, success, timeout,
+                               task.actuators.violations)
     return terminated
 
 
@@ -133,6 +139,9 @@ def components(task):
     if refined:
         terms["time_penalty"] = torch.full_like(distance, cfg.time_penalty * dt)
         terms["failure_penalty"] = task.physical_failure * cfg.failure_penalty
+        if cfg.motor_violation_penalty:
+            correction = (task.Forces - task.actuators.applied) / task.cfg.control.max_motor_force
+            terms["motor_violation"] = cfg.motor_violation_penalty * correction.square().sum(dim=1)
     return terms
 
 
@@ -149,4 +158,6 @@ def split_rewards(terms):
         yaw["ang_vel_z"] = terms["ang_vel_z"]
         translation["time_penalty"] = yaw["time_penalty"] = terms["time_penalty"]
         translation["failure_penalty"] = yaw["failure_penalty"] = terms["failure_penalty"] * 0.5
+    if "motor_violation" in terms:
+        translation["motor_violation"] = yaw["motor_violation"] = terms["motor_violation"] * 0.5
     return translation, yaw

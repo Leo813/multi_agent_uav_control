@@ -56,8 +56,8 @@ class MAPPOLearner:
                  configs: Mapping[str, MAPPOConfig] | None = None):
         if models is None:
             models = {name: ActorCritic(NetworkConfig(obs, act, (32, 32), shared=False,
-                                                     critic_observation_dim=31))
-                      for name, obs, act in (("Translation", 21, 4), ("Yaw", 10, 1))}
+                                                     critic_observation_dim=41))
+                      for name, obs, act in (("Translation", 25, 4), ("Yaw", 16, 1))}
         if configs is None:
             configs = {a: MAPPOConfig() for a in AGENTS}
         _agent_keys(models, AGENTS, "models")

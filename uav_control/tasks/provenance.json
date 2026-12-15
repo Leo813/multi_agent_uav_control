@@ -67,6 +67,13 @@
       "change": "Replace only the per-environment motor-force matvec loop with self.Forces.copy_(fM @ self.fM_to_forces.T).",
       "preservation": "Original source references and class fingerprints retained; tests restore only this exact statement to the original loop before fingerprint comparison.",
       "validation": "CPU/CUDA numerical, buffer-ownership and threshold checks; see docs/isaaclab-integration.md for Milestone 8A results and rounding sensitivity."
+    },
+    {
+      "milestone": "8F.3A.1",
+      "date": "2026-12-14",
+      "files": ["quadcopter_SARL.py", "quadcopter_MARL.py", "_actuation.py", "_navigation.py"],
+      "change": "Append applied motor feedback and Yaw body rates, separate request violations from termination, and add an optional refined correction cost.",
+      "preservation": "Allocation, physical bounding and wrench reconstruction are unchanged. Original source fingerprints remain pinned."
     }
   ],
   "original_class_fingerprints": {

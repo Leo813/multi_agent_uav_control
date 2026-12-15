@@ -12,7 +12,7 @@ from .distributions import gaussian_entropy, gaussian_log_prob, sample_actions
 
 @dataclass(frozen=True)
 class NetworkConfig:
-    observation_dim: int = 15
+    observation_dim: int = 19
     action_dim: int = 4
     hidden_sizes: tuple[int, ...] = (64, 64)
     activation: str = "elu"

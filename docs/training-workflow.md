@@ -98,7 +98,8 @@ top-level object shows the shared defaults for both native tasks.
   "control": {
     "min_motor_force": 0.0, "max_motor_force": 0.16, "motor_force_rate": 5.0,
     "min_altitude": 0.05, "max_altitude": 3.5,
-    "thrust_to_weight": 1.9, "roll_pitch_moment": 0.002, "yaw_moment": 0.0005
+    "thrust_to_weight": 1.9, "roll_pitch_moment": 0.002, "yaw_moment": 0.0005,
+    "request_violation_mode": "strict"
   }
 }
 ```
@@ -111,6 +112,40 @@ limits. Metadata also records control interval, maximum per-step change and
 model yaw inertia. Reuse the originating experiment JSON for custom physical
 settings on resume or evaluation. The learner checkpoint alone does not store
 them. Older checkpoints retain their own learner and network configuration.
+
+The default `strict` mode treats a rotor request outside the force or change
+limits as a physical failure, even on the goal threshold. In `recovery` mode
+the same request is recorded and bounded. It does not end the episode or
+trigger the terminal failure penalty by itself. Altitude failures, timeouts
+and the positional success rule remain active. Both modes reconstruct the
+applied wrench from the bounded allocation. See [actuator feedback and
+checkpoint dimensions](isaaclab-integration.md).
+
+For example, save the following as `recovery.json`. The coefficient −10
+is an experimental choice. The default zero disables the term.
+
+```json
+{
+  "control": {"request_violation_mode": "recovery"},
+  "rewards": {"profile": "refined", "motor_violation_penalty": -10}
+}
+```
+
+Copy this file to `strict.json` and change only `request_violation_mode`
+to `strict`. Keep the same scenario, wind, goal and reward sections in both
+files when customizing. To compare deterministic policies, set `$checkpoint`
+to the training run's `checkpoints/final.pt` after training.
+
+```powershell
+python train_agent.py --headless --task MARL --config recovery.json --physical-diagnostics
+foreach ($config in 'recovery.json', 'strict.json') {
+    python train_agent.py --headless --task MARL --mode evaluate --checkpoint $checkpoint --config $config --physical-diagnostics --num_envs 64 --eval-steps 1000 --seed 0
+}
+```
+
+Compare the [request and success diagnostics](physical-diagnostics.md#actuator-intervention).
+A recovery-mode success can involve actuator corrections. Strict evaluation
+can follow different trajectories after the first violation.
 
 ### Navigation scenarios
 
@@ -233,7 +268,7 @@ Both tasks accept the same optional top-level objects. These are the defaults.
     "terminate_on_success": true
   },
   "rewards": {
-    "profile": "legacy", "time_penalty": 0.0, "failure_penalty": 0.0,
+    "profile": "legacy", "time_penalty": 0.0, "failure_penalty": 0.0, "motor_violation_penalty": 0.0,
     "distance_reward_scale": 20.0, "distance_factor": 0.75, "distance_offset": 2.0,
     "progress": 0.8, "linear_velocity": -0.05, "angular_velocity": -0.01,
     "thrust_smoothing": -1.5, "moment_smoothing": -1.5
@@ -257,6 +292,12 @@ zero, overrides that fallback. Both effective values are saved. For example,
 `{"rewards":{"profile":"refined","angular_velocity_z":-0.005}}` halves the
 yaw cost. Legacy uses the single coefficient and rejects differing axis
 values. All three coefficients must be nonpositive.
+
+`motor_violation_penalty` is finite and nonpositive. Only `refined` accepts
+a nonzero coefficient. On each control transition it multiplies the sum
+over four rotors of `((requested - applied) / max_motor_force) ** 2`, with
+no time factor. This includes rate corrections after the first command.
+SARL receives the full value. Each MARL agent gets half.
 
 Radius (m), dwell time (s) and distance factor (1/m) must be positive.
 Distance offset (m), scale, progress weight and total raw bonus are
@@ -378,11 +419,11 @@ device; flags and validity masks are boolean. Empty/misaligned data are rejected
 
 | Interface | Reset / next observations | Actions | Outcomes |
 | --- | --- | --- | --- |
-| PPO | [N,O] tensor (UAV default O=15) | [N,A] (default A=4) | `StepResult`: observations, rewards, terminated, truncated |
+| PPO | [N,O] tensor (UAV default O=19) | [N,A] (default A=4) | `StepResult`: observations, rewards, terminated, truncated |
 | MAPPO | `MultiObservation(observations, states)` | Translation/Yaw mapping | `MultiStepResult`: next MultiObservation and per-agent rewards/flags |
 
-For MAPPO, local observation/action dimensions default to 21/4 and 10/1, shared
-states to [N,31]. States are supplied explicitly; workflow code never reconstructs
+For MAPPO, local observation/action dimensions default to 25/4 and 16/1, shared
+states to [N,41]. States are supplied explicitly; workflow code never reconstructs
 arbitrary global state. The native UAV adapter supplies Translation-then-Yaw
 state order. Both agents remain present in every row. Rewards and boundaries are
 preserved independently, and centralized critics never supply actor inputs.

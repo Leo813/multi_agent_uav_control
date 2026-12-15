@@ -16,13 +16,14 @@ Success requires 3 continuous seconds strictly inside a radius of 0.25 m.
 
 | Selection | Learner | Local observations / actions | Gymnasium ID |
 | --- | --- | --- | --- |
-| SARL | PPO | 15 / 4 | `UAV-Control-Quadcopter-SARL-v0` |
-| MARL | MAPPO | Translation 21 / 4, Yaw 10 / 1 | `UAV-Control-Quadcopter-MARL-v0` |
+| SARL | PPO | 19 / 4 | `UAV-Control-Quadcopter-SARL-v0` |
+| MARL | MAPPO | Translation 25 / 4, Yaw 16 / 1 | `UAV-Control-Quadcopter-MARL-v0` |
 
 MARL means two policies controlling **one quadcopter**. Separate critics receive
-the 31-dimensional Translation-then-Yaw state. Yaw observes its signed body-axis
-rotation rate. Earlier nine-input Yaw checkpoints require their originating
-revision and configuration. Start fresh for the current MARL task.
+the 41-dimensional Translation-then-Yaw state. All actors see the four previous
+applied motor forces divided by maximum motor force. Yaw sees all three body
+rates. Use the originating revision and configuration for older checkpoints.
+Start fresh for both updated tasks.
 Importing `uav_control` does not load a simulator.
 
 ## Prepared Isaac Lab environment
@@ -185,7 +186,11 @@ It defaults to off and works independently of TensorBoard and managed files.
 Episodes start at age zero. Fresh training can opt into staggered initial
 timeouts with `--randomize-initial-age`. Evaluation and resume always start at
 zero. Both tasks apply [bounded rotor commands](docs/isaaclab-integration.md#controller-and-actuators)
-and terminate on infeasible requests. Fresh native policies start with
+and default to strict termination on infeasible requests. Optional
+[recovery mode](docs/training-workflow.md#control-settings) allows further
+commands after an intervention. Check violation-free success and evaluate
+the same policy under strict handling before assessing feasibility.
+Fresh native policies start with
 Gaussian log standard deviation −1. For equal-transition comparisons use
 `physical/system_reward/mean` and `physical/system_reward/episode_return_mean`.
 Summing MARL learner returns counts shared terms twice. Rewards default to

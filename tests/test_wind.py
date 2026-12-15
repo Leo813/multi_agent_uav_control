@@ -187,8 +187,9 @@ def test_seeded_sequence_and_partial_reset_isolation(config):
 def test_reset_force_body_frame_and_applied_diagnostics(multi):
     task, adapter = native(multi, dict(FIXED, force_observation_std=0.))
     adapter.reset()
-    for obs in task.obs.values():
-        torch.testing.assert_close(obs[:, -3:], .01 * task.wind_vel)
+    for agent, obs in task.obs.items():
+        force = obs[:, 7:10] if agent == "Yaw" else obs[:, -7:-4]
+        torch.testing.assert_close(force, .01 * task.wind_vel)
     # +90 degree yaw sends world (1,-2,.5) to body (-2,-1,.5).
     task.data.root_link_quat_w[:] = torch.tensor([.5**.5, 0., 0., .5**.5])
     task.data.root_com_lin_vel_b[:] = torch.tensor([.25, -.5, .75])
@@ -196,9 +197,10 @@ def test_reset_force_body_frame_and_applied_diagnostics(multi):
     adapter.step(commands(multi))
     drag = -.01 * torch.tensor([2.25, .5, .25])
     assert task.reset_buf.tolist() == [True, False]
-    for obs in task.obs.values():
-        torch.testing.assert_close(obs[0, -3:], .01 * task.wind_vel[0])
-        torch.testing.assert_close(obs[1, -3:], drag)
+    for agent, obs in task.obs.items():
+        force = obs[:, 7:10] if agent == "Yaw" else obs[:, -7:-4]
+        torch.testing.assert_close(force[0], .01 * task.wind_vel[0])
+        torch.testing.assert_close(force[1], drag)
     metrics = adapter.physical_diagnostics.drain()
     for key in ("wind_speed_mean", "wind_speed_max", "mean_wind_norm_mean"):
         assert metrics["physical/disturbance/" + key] == pytest.approx(math.sqrt(5.25))
@@ -216,7 +218,7 @@ def test_noise_changes_only_measurements_for_identical_commands(multi):
         samples = []
         for _ in range(4):
             adapter.step(commands(multi))
-            values = [obs[:, -3:] for obs in task.obs.values()]
+            values = [obs[:, 7:10] if a == "Yaw" else obs[:, -7:-4] for a, obs in task.obs.items()]
             assert all(torch.equal(v, values[0]) for v in values)
             assert torch.equal(values[0], task.external_forces) == (std == 0)
             samples.append(clone_tree((task.wind_vel, task.external_forces, task.actuators.wrench)))
