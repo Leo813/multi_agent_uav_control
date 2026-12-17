@@ -104,6 +104,16 @@ to diagnostics. The table shows defaults from the [control settings](training-wo
 
 ## Reward components
 
+For each of `success`, `physical_failure` and `timeout_only`,
+`physical/outcome/<name>/return_sum` sums completed raw system episode
+returns including the terminal step. Divide by the corresponding count
+only when positive. The three sums reconcile to
+`physical/system_reward/episode_return_sum`. The success subsets
+`physical/success/violation_free_return_sum` and
+`physical/success/with_correction_return_sum` use their respective counts.
+An episode may span several drains. Step reward sums include unfinished rows,
+while these episode sums exclude them. Earlier logs lack these breakdowns.
+
 `reward_components/<agent>/<term>/mean` averages the actual **weighted** raw
 environment contributions per transition before learner reward scaling.
 `episode_return_mean` averages undiscounted whole-episode component sums over

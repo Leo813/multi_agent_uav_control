@@ -140,8 +140,12 @@ unclipped value transformations with consistent inverse epsilon, exact
 minibatch coverage, optional shuffling, and explicit pre-reset timeout values.
 Moment updates are not PopArt and can change predictions between rollouts.
 No reward correction using pre-action values is applied. Clipping is controlled
-by each agent's `value_clip`, including `None` to disable it; no KL early stopping,
-mixed precision, or distributed execution is implemented.
+by each agent's `value_clip`, including `None` to disable it. Mixed precision
+and distributed execution are unsupported. Translation and Yaw independently
+support [PPO epoch stopping](ppo-learner.md), off by default. Each MAPPO
+boundary defaults to 0.008 × 2 = 0.016. Either policy can finish early.
+Its critic skips the same steps. Statistics still advance once after both
+agents finish and the rollout counts as one update.
 
 ## Verification
 

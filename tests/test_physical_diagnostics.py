@@ -127,6 +127,36 @@ def setup_task(multi, enabled=True):
 
 
 @pytest.mark.parametrize("multi", [False, True])
+def test_return_sums_before_reset_across_drains(multi):
+    task, adapter = setup_task(multi)
+    adapter.reset()
+    diag = adapter.physical_diagnostics
+    task.actuators.limits = ControlLimits(request_violation_mode="recovery")
+    task.Forces[0, 0] = -.02
+    task.step(None)
+    first = diag.system_return.clone()
+    assert diag.drain()["physical/system_reward/episode_return_sum"] == 0
+    task.Forces[0, 0] = .07
+    task.check_count[:] = task.hover_steps - 1
+    task._desired_pos_w[:, 0] = 2.
+    task.step(None)  # Success also overlaps timeout on row 0.
+    d = diag.drain()
+    assert d["physical/success/with_correction_count"] == d["physical/success/violation_free_count"] == 1
+    assert d["physical/outcome/timeout_only/return_sum"] == 0
+    total = d["physical/outcome/success/return_sum"]
+    assert total == pytest.approx(first.sum().item() + 2 * d["physical/system_reward/mean"])
+    assert total == pytest.approx(d["physical/success/violation_free_return_sum"] +
+                                  d["physical/success/with_correction_return_sum"])
+    task.data.root_link_pos_w[0, 2] = .01
+    task.episode_length_buf[:] = task.max_episode_length
+    task.step(None)
+    d = diag.drain()
+    assert d["physical/outcome/physical_failure/count"] == d["physical/outcome/timeout_only/count"] == 1
+    assert d["physical/system_reward/episode_return_sum"] == pytest.approx(
+        d["physical/outcome/physical_failure/return_sum"] + d["physical/outcome/timeout_only/return_sum"])
+
+
+@pytest.mark.parametrize("multi", [False, True])
 @pytest.mark.parametrize("reason", ["minimum_altitude", "maximum_altitude", "negative_motor_force",
                                     "excessive_motor_force", "motor_force_change", "goal_occupancy", "timeout"])
 def test_individual_reasons_and_overlaps(multi, reason):
