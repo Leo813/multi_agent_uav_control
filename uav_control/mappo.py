@@ -103,6 +103,7 @@ class MAPPOLearner:
             self.value_normalizers[agent] = (RunningNormalizer(1, clip=None, **options)
                                              if c.normalize_values else None)
         self._pending: MAPPOBatch | None = None
+        self.diagnostics = None  # Optional PolicyDiagnostics, never checkpointed.
 
     def _ready_for_collection(self):
         if self._pending is not None:
@@ -119,7 +120,10 @@ class MAPPOLearner:
         self._agent(agent)
         scaler = self.observation_normalizers[agent]
         inputs = observations if scaler is None else scaler.normalize(observations)
-        return self.models[agent].sample_policy(inputs, deterministic=deterministic)
+        step = self.models[agent].sample_policy(inputs, deterministic=deterministic)
+        if self.diagnostics is not None:
+            self.diagnostics.collect(agent, observations, inputs, step, self.horizon)
+        return step
 
     @torch.no_grad()
     def predict_values(self, agent: str, states: torch.Tensor) -> torch.Tensor:
@@ -177,11 +181,15 @@ class MAPPOLearner:
         if batch is not self._pending:
             raise ValueError("Batch must be this learner's pending, unconsumed batch")
         self._pending = None
+        traces = {}
+        if self.diagnostics is not None:
+            for agent in AGENTS:
+                traces[agent] = self.diagnostics.begin(agent, self.models[agent], batch.agents[agent])
         reports = {}
         for agent in AGENTS:
             reports[agent] = _optimize_ppo(self.models[agent], self.optimizers[agent], batch.agents[agent],
                                           self.configs[agent], critic_states=batch.critic_states[agent],
-                                          generator=generator)
+                                          generator=generator, trace=traces.get(agent))
         for agent in AGENTS:
             for scaler, data in ((self.observation_normalizers[agent], batch.agents[agent].raw_observations),
                                  (self.state_normalizers[agent], batch.raw_states),
