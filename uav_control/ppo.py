@@ -138,6 +138,7 @@ class PPOLearner:
             if c.normalize_values else None)
         self.optimizer = torch.optim.Adam(model.parameters(), lr=c.learning_rate)
         self._pending: PPOBatch | None = None
+        self.diagnostics = None  # Optional PolicyDiagnostics, never checkpointed.
 
     def _ready_for_collection(self):
         if self._pending is not None:
@@ -157,7 +158,10 @@ class PPOLearner:
     def act(self, observations: torch.Tensor, *, deterministic: bool = False) -> PolicyStep:
         """Raw [N,O] -> raw actions [N,A], log_probs [N], scaled-reward values [N]."""
         self._ready_for_collection()
-        step = self.model.act(self._observations(observations), deterministic=deterministic)
+        inputs = self._observations(observations)
+        step = self.model.act(inputs, deterministic=deterministic)
+        if self.diagnostics is not None:
+            self.diagnostics.collect("policy", observations, inputs, step, self.config.horizon)
         values = self._reward_values(step.values)
         finite(values, "predicted values")
         return PolicyStep(step.actions, step.log_probs, values)
@@ -209,7 +213,11 @@ class PPOLearner:
         if batch is not self._pending:
             raise ValueError("Batch must be this learner's pending, unconsumed batch")
         self._pending = None  # Consume before any optimizer step; no silent retries.
-        report = _optimize_ppo(self.model, self.optimizer, batch, self.config, generator=generator)
+        trace = None
+        if self.diagnostics is not None:
+            trace = self.diagnostics.begin("policy", self.model, batch)
+        report = _optimize_ppo(self.model, self.optimizer, batch, self.config, generator=generator,
+                               trace=trace)
         if self.observation_normalizer is not None:
             # Only future rollouts see these new statistics.
             self.observation_normalizer.update(batch.raw_observations)
@@ -248,18 +256,21 @@ def _prepare_ppo_batch(rollout: Rollout, c: PPOConfig,
 
 def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: PPOBatch,
                   c: PPOConfig, *, critic_states: torch.Tensor | None = None,
-                  generator: torch.Generator | None = None) -> UpdateDiagnostics:
+                  generator: torch.Generator | None = None, trace=None) -> UpdateDiagnostics:
     """One shared update implementation; caller owns lifecycle and statistics."""
     device = batch.observations.device
     size = batch.advantages.numel()
     totals = torch.zeros(8, device=device, dtype=torch.float64)
     steps = 0
-    for _ in range(c.learning_epochs):
+    for epoch in range(c.learning_epochs):
         epoch_kl = torch.zeros((), device=device, dtype=torch.float64)
         for indices in minibatch_indices(size, c.mini_batches, device=device,
                                           shuffle=c.shuffle_minibatches, generator=generator):
             current = model.evaluate_actions(batch.observations[indices], batch.actions[indices],
                                               critic_states=None if critic_states is None else critic_states[indices])
+            if trace is not None:
+                trace.before(epoch + 1, steps % c.mini_batches + 1, indices, current.log_probs,
+                             optimizer.param_groups[0]["lr"])
             losses = ppo_loss(
                 current.log_probs, batch.old_log_probs[indices], batch.advantages[indices],
                 current.values, batch.returns[indices], old_values=batch.old_values[indices],
@@ -271,6 +282,8 @@ def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: P
             grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), c.max_grad_norm,
                                                       error_if_nonfinite=True)
             optimizer.step()
+            if trace is not None:
+                trace.after(grad_norm)
             with torch.no_grad():
                 totals += torch.stack((losses.total, losses.policy, losses.value, losses.entropy_loss,
                                        losses.approx_kl, losses.clip_fraction, grad_norm,
