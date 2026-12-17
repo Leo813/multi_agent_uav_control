@@ -26,6 +26,8 @@ def build_parser(app_launcher):
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--checkpoint", type=Path, help="Trusted checkpoint for resume or evaluation")
     parser.add_argument("--checkpoint-out", type=Path)
+    parser.add_argument("--enable-legacy-kl", action="store_true",
+                        help="Enable KL stopping for all policies on a managed version-1 training import")
     parser.add_argument("--eval-steps", type=int, default=1000)
     parser.add_argument("--legacy-telemetry-dir", type=Path, help="Opt in to synchronous legacy CSV output")
     parser.add_argument("--config", type=Path, help="JSON experiment configuration")
@@ -156,10 +158,19 @@ def train_updates(trainer, args, outputs):
     outputs.checkpoint(trainer, final=True)
 
 
+def _load_parent(args, device):
+    from .checkpoints import load_checkpoint
+    enable = getattr(args, "enable_legacy_kl", False)
+    if enable and (args.mode != "train" or not args.checkpoint):
+        raise ValueError("--enable-legacy-kl requires training with a checkpoint")
+    if args.checkpoint:
+        return load_checkpoint(args.checkpoint, device=device, enable_legacy_kl=enable)
+
+
 def _run(args):
     # Called only after AppLauncher has initialized Isaac Sim.
     import gymnasium as gym
-    from .checkpoints import load_checkpoint, resume_training
+    from .checkpoints import resume_training
     from .evaluation import evaluate
     from .isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapter
     from .tasks import TASKS, register_tasks
@@ -176,17 +187,17 @@ def _run(args):
     if hasattr(args, "_experiment"):
         from .checkpoints import configuration
         from .experiment import RUNTIME_DEFAULTS, resolve
-        loaded = load_checkpoint(args.checkpoint, device=args.device) if args.checkpoint else None
+        loaded = _load_parent(args, args.device)
         if loaded:
             validate_learner(args.task, loaded.learner)
         experiment = resolve(args.task, args._experiment,
                              {k: getattr(args, k) for k in RUNTIME_DEFAULTS},
                              configuration(loaded.learner) if loaded else None)
     else:
-        loaded = load_checkpoint(args.checkpoint, device="cpu") if args.checkpoint else None
+        loaded = _load_parent(args, "cpu")
         experiment = prepare_experiment(args, loaded)
         if loaded and args.device != "cpu":
-            loaded = load_checkpoint(args.checkpoint, device=args.device)
+            loaded = _load_parent(args, args.device)
     seed_everything(args.seed)
     register_tasks()
     spec = TASKS[args.task]
@@ -208,6 +219,8 @@ def _run(args):
     validate_learner(args.task, learner)
     experiment["runtime"]["num_envs"] = getattr(cfg.scene, "num_envs", args.num_envs)
     metadata_record = run_metadata(args, cfg, learner) if args.managed_outputs else {}
+    if loaded and loaded.legacy_import:
+        metadata_record["legacy_kl_import"] = loaded.legacy_import
     with RunOutputs(experiment, metadata_record) as outputs:
         native = gym.make(spec.id, cfg=cfg).unwrapped
         adapter = None
@@ -241,9 +254,10 @@ def main(argv=None):
     if args.task is None:
         parser.error("--task is required")
     try:
-        from .checkpoints import load_checkpoint
-        loaded = load_checkpoint(args.checkpoint, device="cpu") if args.checkpoint else None
+        loaded = _load_parent(args, "cpu")
         args._experiment = prepare_experiment(args, loaded)
+        if args.enable_legacy_kl and not args.managed_outputs:
+            raise ValueError("--enable-legacy-kl requires managed outputs for provenance")
         del loaded
         if args.tensorboard:
             from .run_outputs import tensorboard_writer

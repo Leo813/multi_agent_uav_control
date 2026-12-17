@@ -112,7 +112,22 @@ Value clipping clips predictions before MSE; there is no maximum-of-two-errors
 rule or one-half factor. Targets remain fixed across epochs. After each epoch,
 mean pre-step approximate KL drives the schedule: above `2*threshold`, divide LR
 by 1.5; below `threshold/2`, multiply it by 1.5; otherwise retain it. Clamp to the
-configured LR bounds. There is no KL early stopping.
+configured LR bounds.
+
+Optional `kl_early_stopping` defaults to false. After each complete epoch the
+learner applies the usual adaptive rate adjustment if configured. A mean
+strictly above `kl_threshold * kl_factor` (PPO default 0.032) then skips the
+remaining epochs when enabled, even with a fixed rate. The mean uses equal
+minibatches, each measured against the rollout before its own step. There is
+no additional full-batch pass. A tail event can still trip a likelihood guard.
+Completed actor and critic steps stand. Each new rollout gets the full budget.
+
+Updates report `planned_epochs`, `completed_epochs`, `optimizer_steps`,
+`skipped_steps`, `kl_boundary`, `mean_epoch_kl`, `max_epoch_kl`,
+`peak_minibatch_kl` and final effective Gaussian `std_min/mean/max`.
+`first_crossing_epoch` is one-based or zero for none, including when
+disabled. `stopped_early` is 1 only if steps were skipped. A last-epoch
+crossing leaves it zero. Loss means use executed steps only.
 
 After successful optimization, update observation statistics once from raw
 observations and value statistics once from scaled-reward returns. The next

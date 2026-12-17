@@ -1,6 +1,7 @@
 """Versioned state-dictionary checkpoints for trusted local training artifacts."""
 
 from dataclasses import asdict, dataclass, fields
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from .ppo import PPOConfig, PPOLearner
 from .training import Progress, Trainer
 
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 SEMANTICS = 'frozen-normalizers-population-variance-v1'
 
 
@@ -144,14 +145,17 @@ class LoadedCheckpoint:
     interaction: dict | None
     rng: dict
     original_device: str
+    legacy_import: dict | None = None
 
 
-def load_checkpoint(path, *, device='cpu', expected_learner=None) -> LoadedCheckpoint:
+def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_kl=False) -> LoadedCheckpoint:
     """Load a trusted project artifact on CPU, then explicitly place the learner.
 
     Restricted unpickling is mandatory. Legacy/TorchScript archives are rejected;
     there is no unrestricted fallback. Load only checkpoints from a trusted workflow.
     """
+    if type(enable_legacy_kl) is not bool:
+        raise TypeError("enable_legacy_kl must be bool")
     with open(path, 'rb') as file:
         if file.read(4) != b'PK\x03\x04' or not zipfile.is_zipfile(file):
             raise ValueError("Only modern project ZIP checkpoints are supported")
@@ -161,27 +165,43 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None) -> LoadedCheck
                 raise ValueError("TorchScript checkpoints are not supported")
         file.seek(0)
         payload = _data_only(torch.load(file, map_location='cpu', weights_only=True))
+        if enable_legacy_kl:
+            file.seek(0)
+            parent_hash = hashlib.sha256(file.read()).hexdigest()
     _keys(payload, ('format_version', 'configuration', 'agents', 'progress', 'rng', 'device',
                     'torch_version', 'interaction'), 'checkpoint')
-    if type(payload['format_version']) is not int or payload['format_version'] != FORMAT_VERSION:
+    version = payload['format_version']
+    if type(version) is not int or version not in (1, FORMAT_VERSION):
         raise ValueError("Unsupported checkpoint version")
+    if enable_legacy_kl and (version != 1 or payload['interaction'] is not None):
+        raise ValueError("KL import requires a version-1 checkpoint without an interaction snapshot")
     cfg = payload['configuration']
     _keys(cfg, ('algorithm', 'dtype', 'semantics', 'networks', 'learners'), 'configuration')
     if cfg['algorithm'] not in ('ppo', 'mappo') or cfg['semantics'] != SEMANTICS:
         raise ValueError("Unsupported learner or normalization semantics")
     if cfg['dtype'] not in ('torch.float32', 'torch.float64'):
         raise ValueError("Unsupported checkpoint dtype")
-    if expected_learner is not None and cfg != configuration(expected_learner):
-        raise ValueError("Checkpoint configuration does not match the expected learner")
     names = AGENTS if cfg['algorithm'] == 'mappo' else ('policy',)
     for key in ('networks', 'learners'):
         _keys(cfg[key], names, key)
     _keys(payload['agents'], names, 'agents')
     model_configs, configs = {}, {}
     config_type = MAPPOConfig if cfg['algorithm'] == 'mappo' else PPOConfig
+    keys = {f.name for f in fields(config_type)}
+    legacy_import = None
+    if version == 1:
+        original = cfg['learners']
+        for settings in original.values():
+            _keys(settings, keys - {'kl_early_stopping'}, 'version-1 learner configuration')
+        cfg['learners'] = {a: dict(original[a], kl_early_stopping=enable_legacy_kl) for a in names}
+        if enable_legacy_kl:
+            legacy_import = dict(parent_sha256=parent_hash, version=version, original=original,
+                                 effective=cfg['learners'])
+    if expected_learner is not None and cfg != configuration(expected_learner):
+        raise ValueError("Checkpoint configuration does not match the expected learner")
     for a in names:
         _keys(cfg['networks'][a], [f.name for f in fields(NetworkConfig)], 'network configuration')
-        _keys(cfg['learners'][a], [f.name for f in fields(config_type)], 'learner configuration')
+        _keys(cfg['learners'][a], keys, 'learner configuration')
         model_configs[a] = NetworkConfig(**cfg['networks'][a])
         configs[a] = config_type(**cfg['learners'][a])
     dtype = torch.float32 if cfg['dtype'] == 'torch.float32' else torch.float64
@@ -222,7 +242,8 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None) -> LoadedCheck
             raise ValueError("Invalid CUDA RNG state")
     if payload['interaction'] is not None and not isinstance(payload['interaction'], dict):
         raise ValueError("Invalid interaction state")
-    return LoadedCheckpoint(learner, progress, payload['interaction'], payload['rng'], payload['device'])
+    return LoadedCheckpoint(learner, progress, payload['interaction'], payload['rng'], payload['device'],
+                            legacy_import)
 
 
 def resume_training(checkpoint: LoadedCheckpoint, environment, *, exact=False) -> Trainer:

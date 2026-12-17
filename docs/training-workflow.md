@@ -361,7 +361,7 @@ Optional [physical diagnostics](physical-diagnostics.md) add a flat
 `diagnostics` mapping to updates and evaluation results. Each key doubles as a
 TensorBoard training tag. Update timing includes any diagnostic work.
 
-Managed checkpoints use the existing atomic version-1 writer at global update
+Managed checkpoints use the atomic version-2 writer at global update
 multiples, plus `final.pt` after successful completion (including zero requested
 updates). `latest.json` names a checkpoint relative to `checkpoints/` and records
 its global update count; its atomic replacement happens only after serialization
@@ -496,8 +496,27 @@ always closes its environment, including on failure.
 
 ## Checkpoint contents and resume
 
+Enable epoch stopping on fresh runs in experiment JSON with
+`{"learners":{"policy":{"kl_early_stopping":true}}}` for SARL or, for
+example, `{"learners":{"Translation":{"kl_early_stopping":true},"Yaw":{"kl_early_stopping":false}}}`
+for MARL. Omitted fresh flags default to false. Ordinary resume inherits
+each saved flag and rejects conflicts. The loader accepts the complete
+version-1 schema with the flag absent on every agent and defaults it to false.
+To enable stopping for all agents **only** on a version-1 import without
+interaction state, use a new managed training run, for example
+
+```powershell
+python train_agent.py --task MARL --headless --checkpoint $parent --config $config --enable-legacy-kl
+```
+
+The config must omit the flags or agree with the import. Other learner and
+network conflicts still fail. The loader option is `enable_legacy_kl=True`.
+Managed metadata records the original and effective settings and parent
+SHA-256 under `legacy_kl_import`. The next checkpoint persists the flags.
+Omit the import switch on all subsequent resumes and evaluations.
+
 `save_checkpoint(path, trainer, include_environment=False)` writes format version
-1 at a complete update boundary, using a temporary file and atomic replacement.
+2 at a complete update boundary, using a temporary file and atomic replacement.
 It stores plain configuration dictionaries, normalization-semantics version,
 network/Adam state dictionaries (including current learning rates), all enabled
 normalizer moments, training counters, Python/torch CPU RNGs, and initialized

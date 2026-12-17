@@ -40,13 +40,14 @@ class PPOConfig:
     max_lr: float = 1e-2
     kl_factor: float = 2.0
     lr_factor: float = 1.5
+    kl_early_stopping: bool = False
 
     def __post_init__(self):
         for name in ("horizon", "learning_epochs", "mini_batches"):
             if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         for name in ("bootstrap_truncations", "normalize_observations", "normalize_values",
-                     "normalize_advantages", "shuffle_minibatches", "adaptive_lr"):
+                     "normalize_advantages", "shuffle_minibatches", "adaptive_lr", "kl_early_stopping"):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"{name} must be bool")
         for name in ("gamma", "gae_lambda"):
@@ -71,6 +72,7 @@ class PPOConfig:
             scalar(getattr(self, name), name, minimum=1)
             if getattr(self, name) == 1:
                 raise ValueError(f"{name} must exceed 1")
+        scalar(self.kl_threshold * self.kl_factor, "KL boundary")
         if self.min_lr > self.max_lr:
             raise ValueError("min_lr must not exceed max_lr")
         if self.adaptive_lr and not self.min_lr <= self.learning_rate <= self.max_lr:
@@ -109,6 +111,18 @@ class UpdateDiagnostics:
     learning_rate: float  # Rate for the next epoch/update.
     optimizer_steps: int
     samples: int
+    planned_epochs: int
+    completed_epochs: int
+    skipped_steps: int
+    first_crossing_epoch: int  # One-based, zero if never crossed.
+    stopped_early: int  # 1 only if at least one remaining epoch was skipped.
+    kl_boundary: float
+    mean_epoch_kl: float
+    max_epoch_kl: float
+    peak_minibatch_kl: float
+    std_min: float
+    std_mean: float
+    std_max: float
 
 
 class PPOLearner:
@@ -262,6 +276,10 @@ def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: P
     size = batch.advantages.numel()
     totals = torch.zeros(8, device=device, dtype=torch.float64)
     steps = 0
+    first_crossing = 0
+    boundary = c.kl_threshold * c.kl_factor
+    epoch_means = []
+    peak = totals.new_zeros(())
     for epoch in range(c.learning_epochs):
         epoch_kl = torch.zeros((), device=device, dtype=torch.float64)
         for indices in minibatch_indices(size, c.mini_batches, device=device,
@@ -289,15 +307,34 @@ def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: P
                                        losses.approx_kl, losses.clip_fraction, grad_norm,
                                        current.entropy.mean())).detach()
                 epoch_kl += losses.approx_kl
+                peak = torch.maximum(peak, losses.approx_kl)
             steps += 1
+        # Each measurement precedes its own step and uses the original rollout.
+        mean_kl = (epoch_kl / c.mini_batches).item()
+        epoch_means.append(mean_kl)
         if c.adaptive_lr:
             rate = adaptive_learning_rate(
-                optimizer.param_groups[0]["lr"], max(0.0, (epoch_kl / c.mini_batches).item()),
+                optimizer.param_groups[0]["lr"], max(0.0, mean_kl),
                 threshold=c.kl_threshold, min_lr=c.min_lr, max_lr=c.max_lr,
                 kl_factor=c.kl_factor, lr_factor=c.lr_factor,
             )
             for group in optimizer.param_groups:
                 group["lr"] = rate
+        if mean_kl > boundary:
+            if not first_crossing:
+                first_crossing = epoch + 1
+            if c.kl_early_stopping:
+                break
     for parameter in model.parameters():
         finite(parameter, "updated model parameters")
-    return UpdateDiagnostics(*(totals / steps).tolist(), optimizer.param_groups[0]["lr"], steps, size)
+    completed = len(epoch_means)
+    skipped = (c.learning_epochs - completed) * c.mini_batches
+    std = model.log_std.detach().clamp(model.config.min_log_std, model.config.max_log_std).exp()
+    return UpdateDiagnostics(
+        *(totals / steps).tolist(), optimizer.param_groups[0]["lr"], steps, size,
+        planned_epochs=c.learning_epochs, completed_epochs=completed, skipped_steps=skipped,
+        first_crossing_epoch=first_crossing, stopped_early=int(skipped > 0), kl_boundary=boundary,
+        mean_epoch_kl=sum(epoch_means) / completed, max_epoch_kl=max(epoch_means),
+        peak_minibatch_kl=peak.item(), std_min=std.min().item(), std_mean=std.mean().item(),
+        std_max=std.max().item(),
+    )

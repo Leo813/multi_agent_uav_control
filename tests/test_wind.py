@@ -25,6 +25,32 @@ def make_state(config, n, device="cpu", dt=.02):
     return WindState(torch.zeros(n, 3, device=device), WindConfig(**config), dt)
 
 
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("speed", [0., .5, 1.5])
+def test_noise_free_navigation_endpoints(multi, speed):
+    torch.manual_seed(91)
+    config = dict(RANDOM, speed_range=[0., speed]) if speed else {}
+    task, adapter = native(multi, dict(config, force_observation_std=0.))
+    adapter.reset()
+    initial = task.wind_vel.clone()
+    assert (initial[:, 2] == 0).all() and initial.norm(dim=1).max() <= speed
+    if speed:
+        assert not torch.equal(initial[0], initial[1])
+    for vx in (1., 2.):
+        task.data.root_com_lin_vel_b[:, 0] = vx
+        adapter.step(commands(multi))
+        assert torch.equal(initial, task.wind_vel) and not task.wind_state.delta.any()
+        torch.testing.assert_close(task.external_forces, .01 * (initial - task.data.root_com_lin_vel_b))
+        for agent, obs in task.obs.items():
+            assert torch.equal(obs[:, 7:10] if agent == "Yaw" else obs[:, -7:-4], task.external_forces)
+    task.episode_length_buf[0] = task.max_episode_length - 1
+    adapter.step(commands(multi))
+    assert torch.equal(initial[1], task.wind_vel[1])
+    if speed:
+        assert not torch.equal(initial[0], task.wind_vel[0])
+    adapter.close()
+
+
 def native(multi, config, diagnostics=True):
     task, adapter = setup(multi, diagnostics=diagnostics)
     task.cfg.wind = WindConfig(**config)

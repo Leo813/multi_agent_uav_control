@@ -56,9 +56,9 @@ class PhysicalDiagnostics:
         self.success = success
         # Use exactly the masks that determined termination, retaining overlaps.
         died = failure | success
-        self._add("outcome/success/count", success)
-        self._add("outcome/physical_failure/count", failure)
-        self._add("outcome/timeout_only/count", time_out & ~died)
+        self.outcomes = {"success": success, "physical_failure": failure, "timeout_only": time_out & ~died}
+        for name, mask in self.outcomes.items():
+            self._add(f"outcome/{name}/count", mask)
         reasons = dict(reasons, timeout=time_out)
         for key, mask in reasons.items():
             self._add(f"termination/{key}/count", mask)
@@ -103,6 +103,11 @@ class PhysicalDiagnostics:
         bounded = (motors.applied != task.Forces).any(dim=1)
         self.had_correction.logical_or_(bounded)
         self._add("assisted_successes", self.success & self.had_correction)
+        # Includes the terminal reward and correction before the row is reset.
+        for name, mask in self.outcomes.items():
+            self._add(f"outcome/{name}/return_sum", self.system_return * mask)
+        self._add("clean_return", self.system_return * (self.success & ~self.had_violation))
+        self._add("assisted_return", self.system_return * (self.success & self.had_correction))
         self._peak("correction", correction)
         for key, speed in (("linear_speed", linear), ("angular_speed", angular),
                            ("roll_pitch_speed", roll_pitch), ("yaw_rate_abs", yaw)):
@@ -198,6 +203,9 @@ class PhysicalDiagnostics:
         result["physical/success/violation_free_count"] = clean
         result["physical/success/with_violation_count"] = successes - clean
         result["physical/success/with_correction_count"] = int(values["assisted_successes"])
+        result["physical/success/violation_free_return_sum"] = values["clean_return"]
+        result["physical/success/with_correction_return_sum"] = values["assisted_return"]
+        result["physical/system_reward/episode_return_sum"] = values["system_return"]
         if successes:
             result["physical/success/violation_free_fraction"] = clean / successes
         result["physical/disturbance/wind_speed_max"] = values["peak/wind_speed"]
@@ -229,6 +237,8 @@ class PhysicalDiagnostics:
             if key.startswith("request/"):
                 result["physical/" + key] = int(value)
                 result["physical/" + key.removesuffix("count") + "fraction"] = value / n
+            elif key.startswith("outcome/") and key.endswith("/return_sum"):
+                result["physical/" + key] = value
             elif key.startswith(("termination/", "outcome/")):
                 result["physical/" + key] = int(value)
                 if completed:
