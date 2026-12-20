@@ -6,6 +6,7 @@ import random
 import torch
 
 from .collection import MAPPOCollector, PPOCollector
+from .comparison import ComparisonLearner
 from .mappo import MAPPOLearner
 
 
@@ -55,7 +56,8 @@ class Trainer:
     def __init__(self, learner, environment):
         self.learner = learner
         try:
-            self.collector = (MAPPOCollector if isinstance(learner, MAPPOLearner) else PPOCollector)(learner, environment)
+            collector = MAPPOCollector if isinstance(learner, (MAPPOLearner, ComparisonLearner)) else PPOCollector
+            self.collector = collector(learner, environment)
         except Exception:
             environment.close()
             raise
@@ -82,6 +84,8 @@ class Trainer:
                 history.append(dict(progress=asdict(self.progress), optimization=metrics,
                                     rollout=episode_summary(episodes, self.collector.agents),
                                     **physical_summary(self.collector.environment)))
+                if isinstance(self.learner, ComparisonLearner):
+                    history[-1].setdefault("diagnostics", {}).update(self.learner.goal_metrics)
             return history
         except Exception:
             self.close()

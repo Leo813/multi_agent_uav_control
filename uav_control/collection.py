@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import torch
 
 from ._validation import matching
+from .comparison import ComparisonLearner
 from .environments import MultiObservation, MultiStepResult, StepResult
 from .mappo import AGENTS, MAPPOLearner
 from .ppo import PPOLearner
@@ -23,11 +24,14 @@ class EnvironmentSession:
     """Owned current observations and raw episode totals, persistent across rollouts."""
 
     def __init__(self, learner, environment):
-        if not isinstance(learner, (PPOLearner, MAPPOLearner)):
+        if not isinstance(learner, (PPOLearner, MAPPOLearner, ComparisonLearner)):
             raise TypeError("A PPO or MAPPO learner is required")
         self.learner, self.environment = learner, environment
-        self.multi = isinstance(learner, MAPPOLearner)
-        self.agents = AGENTS if self.multi else ('policy',)
+        self.comparison = isinstance(learner, ComparisonLearner)
+        if self.comparison and getattr(environment, "controller", learner.task) != learner.task:
+            raise ValueError("Environment and comparison controller must agree")
+        self.multi = self.comparison or isinstance(learner, MAPPOLearner)
+        self.agents = learner.agents if self.comparison else AGENTS if self.multi else ('policy',)
         self.num_envs = environment.num_envs
         if type(self.num_envs) is not int or self.num_envs <= 0:
             raise ValueError("num_envs must be a positive integer")
@@ -51,9 +55,9 @@ class EnvironmentSession:
         if self.multi:
             if not isinstance(value, MultiObservation):
                 raise TypeError("MAPPO requires MultiObservation")
-            _agent_keys(value.observations, AGENTS, 'observations')
+            _agent_keys(value.observations, self.agents, 'observations')
             return MultiObservation({a: self._tensor(value.observations[a],
-                (n, self.learner.models[a].config.observation_dim), a) for a in AGENTS},
+                (n, self.learner.models[a].config.observation_dim), a) for a in self.agents},
                 self._tensor(value.states, (n, self.learner.state_dim), 'states'))
         return self._tensor(value, (n, self.learner.model.config.observation_dim), 'observations')
 
@@ -72,14 +76,17 @@ class EnvironmentSession:
         try:
             if self.multi:
                 samples = {a: self.learner.act(a, previous.observations[a], deterministic=deterministic)
-                           for a in AGENTS}
-                values = {a: self.learner.predict_values(a, previous.states) for a in AGENTS} if collect else None
+                           for a in self.agents}
+                values = None
+                if collect:
+                    values = (self.learner.values(previous.states) if self.comparison else
+                              {a: self.learner.predict_values(a, previous.states) for a in self.agents})
                 result = self.environment.step({a: s.actions.clone() for a, s in samples.items()})
                 if not isinstance(result, MultiStepResult):
                     raise TypeError("MAPPO step must return MultiStepResult")
                 rewards, terminated, truncated = result.rewards, result.terminated, result.truncated
                 for name, data in (('rewards', rewards), ('terminated', terminated), ('truncated', truncated)):
-                    _agent_keys(data, AGENTS, name)
+                    _agent_keys(data, self.agents, name)
             else:
                 # Evaluation uses actor-only inference, even for the single-agent learner.
                 if collect:
@@ -100,7 +107,23 @@ class EnvironmentSession:
             terminated = {a: self._tensor(terminated[a], (self.num_envs,), 'terminated', boolean=True) for a in self.agents}
             truncated = {a: self._tensor(truncated[a], (self.num_envs,), 'truncated', boolean=True) for a in self.agents}
             transition = None
-            if collect:
+            if self.comparison:
+                # These policies control one physical UAV with a common reset boundary.
+                first = self.agents[0]
+                if any(not torch.equal(flags[first], flags[a]) for a in self.agents[1:]
+                       for flags in (terminated, truncated)):
+                    raise ValueError("Comparison UAV boundaries must agree")
+            if collect and self.comparison:
+                continuing = ~(terminated[first] | truncated[first])
+                next_values = {a: torch.full_like(rewards[a], float("nan")) for a in self.agents}
+                if continuing.any():
+                    for a, value in self.learner.values(following.states[continuing]).items():
+                        next_values[a][continuing] = value
+                transition = dict(observations=previous.observations, states=previous.states,
+                                  actions={a: s.actions for a, s in samples.items()}, rewards=rewards,
+                                  log_probs={a: s.log_probs for a, s in samples.items()}, values=values,
+                                  terminated=terminated, truncated=truncated, next_values=next_values)
+            elif collect:
                 next_values, final_values = {}, {}
                 for a in self.agents:
                     c = self.learner.configs[a] if self.multi else self.learner.config
@@ -116,8 +139,8 @@ class EnvironmentSession:
                         if self.multi:
                             if result.final_states is None or result.final_masks is None:
                                 raise ValueError(f"{a}: truncation bootstrap requires final pre-reset states and mask")
-                            _agent_keys(result.final_states, AGENTS, 'final_states')
-                            _agent_keys(result.final_masks, AGENTS, 'final_masks')
+                            _agent_keys(result.final_states, self.agents, 'final_states')
+                            _agent_keys(result.final_masks, self.agents, 'final_masks')
                             final, mask = result.final_states[a], result.final_masks[a]
                         else:
                             final, mask = result.final_observations, result.final_mask
@@ -194,7 +217,7 @@ class EnvironmentSession:
         if not callable(getattr(self.environment, 'load_state_dict', None)):
             raise ValueError("Environment does not support exact interaction restoration")
         restored = self.copy_observation(self.environment.load_state_dict(state['environment']))
-        pairs = ([(current.states, restored.states)] + [(current.observations[a], restored.observations[a]) for a in AGENTS]
+        pairs = ([(current.states, restored.states)] + [(current.observations[a], restored.observations[a]) for a in self.agents]
                  if self.multi else [(current, restored)])
         if any(not torch.equal(left, right) for left, right in pairs):
             raise ValueError("Restored environment observations do not match the saved interaction")
@@ -225,7 +248,7 @@ class PPOCollector(EnvironmentSession):
 
 class MAPPOCollector(EnvironmentSession):
     def __init__(self, learner: MAPPOLearner, environment):
-        if not isinstance(learner, MAPPOLearner):
+        if not isinstance(learner, (MAPPOLearner, ComparisonLearner)):
             raise TypeError("MAPPOCollector requires MAPPOLearner")
         super().__init__(learner, environment)
 

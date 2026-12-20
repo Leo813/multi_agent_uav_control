@@ -18,6 +18,7 @@ class PhysicalDiagnostics:
         self.transitions = 0
         self.totals = {}
         self.peaks = {}
+        self.approach = None
 
     @torch.no_grad()
     def reset(self, ids, goal, start):
@@ -30,6 +31,8 @@ class PhysicalDiagnostics:
         self.had_correction[ids] = False
         self.longest[ids] = 0
         self.system_return[ids] = 0
+        if self.approach is not None:
+            self.approach.reset(ids, goal, start)
         for values in self.returns.values():
             values[ids] = 0
 
@@ -50,6 +53,7 @@ class PhysicalDiagnostics:
         for key, mask in violations.items():
             self._add(f"request/{key}/count", mask)
         violated = torch.stack(tuple(violations.values())).any(dim=0)
+        self.raw_request = violated
         self._add("request/any/count", violated)
         self.had_violation.logical_or_(violated)
         self._add("clean_successes", success & ~self.had_violation)
@@ -78,7 +82,7 @@ class PhysicalDiagnostics:
         self._peak("hover_seconds", dwell)
         self._add("episode_max_hover", self.longest * done)
         self._peak("episode_max_hover", self.longest * done)
-        self._measure_system(system_terms, rewards, done)
+        system = self._measure_system(system_terms, rewards, done)
         self.transitions += done.numel()
         self._add("completed_episodes", done)
         self._add("starts", self.first)
@@ -102,6 +106,12 @@ class PhysicalDiagnostics:
         correction = norm(task.Forces - motors.applied, dim=1)
         bounded = (motors.applied != task.Forces).any(dim=1)
         self.had_correction.logical_or_(bounded)
+        if self.approach is not None:
+            limits = task.cfg.control
+            unsafe = ((motors.applied < limits.min_motor_force) | (motors.applied > limits.max_motor_force)
+                      | (motors.applied_change > motors.max_change) | ~torch.isfinite(motors.applied)).any(dim=1)
+            self._add("control/applied_violations", unsafe)
+            self.approach.measure(task, self, self.raw_request, bounded, unsafe, (linear, angular, yaw))
         self._add("assisted_successes", self.success & self.had_correction)
         # Includes the terminal reward and correction before the row is reset.
         for name, mask in self.outcomes.items():
@@ -151,12 +161,20 @@ class PhysicalDiagnostics:
             self._peak(f"{kind}_change", delta)
         self.first.zero_()
 
+        if self.approach is not None and "Translation" in rewards:
+            # Include the undivided components alongside the individual allocations.
+            rewards = dict(rewards, system=(system_terms, system))
         for agent, (components, raw) in rewards.items():
             terms = torch.stack(tuple(components.values()), dim=1).double()
             if agent not in self.returns:
                 self.returns[agent] = torch.zeros_like(terms)
             running = self.returns[agent]
             running.add_(terms)
+            if self.approach is not None:
+                for outcome, mask in self.outcomes.items():
+                    self._add(f"returns/{agent}/{outcome}", running.sum(1) * mask)
+                    for i, key in enumerate(components):
+                        self._add(f"components/{agent}/{outcome}/{key}", running[:, i] * mask)
             self._peak(agent, (terms.sum(dim=1) - raw.double()).abs())
             for i, key in enumerate(components):
                 prefix = f"reward_components/{agent}/{key}"
@@ -165,7 +183,9 @@ class PhysicalDiagnostics:
 
     def _measure_system(self, terms, rewards, done):
         # Use raw totals and independently verify them against the unique terms.
-        if "policy" in rewards:
+        if "team" in rewards:
+            system = rewards["team"][1].double()
+        elif "policy" in rewards:
             system = rewards["policy"][1].double()
         else:
             shared, yaw = rewards["Yaw"]
@@ -180,6 +200,7 @@ class PhysicalDiagnostics:
         self._add("system_return", self.system_return * done)
         self._add("bonus_count", terms["goal"] != 0)
         self._add("bonus_total", terms["goal"])
+        return system
 
     def drain(self):
         """One host transfer per reporting window. Omit undefined means and fractions."""
@@ -196,6 +217,18 @@ class PhysicalDiagnostics:
         in_goal = int(values["navigation/occupancy_fraction"])
         result = {"physical/transitions": n, "physical/completed_episodes": completed,
                   "physical/navigation/starts": starts}
+        if self.approach is not None:
+            result.update(self.approach.drain())
+            result["physical/control/applied_violations"] = int(values.pop("control/applied_violations"))
+            for outcome in self.outcomes:
+                count = values["outcome/" + outcome + "/count"]
+                if count:
+                    result[f"physical/outcome/{outcome}/return_mean"] = values[f"outcome/{outcome}/return_sum"] / count
+            for key in list(values):
+                if key.startswith(("returns/", "components/")):
+                    count = values["outcome/" + key.split("/")[2] + "/count"]
+                    if count:
+                        result[key + "/episode_return_mean"] = values[key] / count
         result["physical/navigation/hover_seconds_max"] = values["peak/hover_seconds"]
         result["physical/control/correction_l2_max"] = values["peak/correction"]
         successes = int(values["outcome/success/count"])

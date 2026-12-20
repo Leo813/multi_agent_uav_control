@@ -6,6 +6,10 @@ and reuses PPO target preparation, losses, optimization, and scheduling.
 
 ## Networks and configuration
 
+This page describes the original learner. [Comparison MAPPO](four-controllers.md)
+keeps the two local policies and selects independent critics, one team scalar or
+two heads on one trunk. Each value network has a dedicated optimizer.
+
 | Agent | Local actor input | Raw Gaussian action | Centralized critic input | Value |
 | --- | --- | --- | --- | --- |
 | Translation | [N,25] | [N,4] | [N,41] | [N] |

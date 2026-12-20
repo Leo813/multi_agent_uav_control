@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from phase4a_source import restore_phase3
+from comparison_source import restore_comparison
 from phase4b_source import restore_phase4a
 from phase4c_source import restore_actuation, restore_phase4b
 
@@ -111,6 +112,7 @@ def restore_navigation_baseline(source):
 
 
 def class_fingerprints(source):
+    source = restore_comparison(source, "SARL" if "class QuadcopterEnvSARL(" in source else "MARL")
     if "class QuadcopterEnvSARL(" in source:
         source = source.replace("    observation_space = 19\n", "    observation_space = 15\n")
         source = source.replace("                self.actuators.applied / self.cfg.control.max_motor_force,\n", "")
@@ -195,7 +197,7 @@ def test_preserved_task_classes_and_configuration(task):
 def test_motor_vectorization_exception_keeps_other_source_protections(task, before, after):
     source = (TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8")
     # Exercise the original literal noise mutation after restoring the exact wind edits.
-    source = restore_navigation_baseline(source)
+    source = restore_navigation_baseline(restore_comparison(source, task))
     assert before in source
     assert baseline_fingerprints(source.replace(before, after)) != baseline_fingerprints(source)
 
@@ -381,10 +383,10 @@ def test_phase4_shared_episode_code_is_pinned():
         "Establish the reference before _get_dones consumes the first-step guard.")
     assert hashlib.sha256(original.encode()).hexdigest() == "b4363b2d9bc30f14ebda40041fe2e250d630a3f60d0ebd29c2a1fafeeffe15ee"
     actuation = (TASK_DIR / "_actuation.py").read_text(encoding="utf-8")
-    original = restore_actuation(actuation)
+    original = restore_actuation(restore_comparison(actuation, "actuation"))
     assert hashlib.sha256(original.encode()).hexdigest() == "7a36de30f4436db14eaecbe8754d0c4138a67d4addae1fec8089c04ff37ac14f"
     navigation = (TASK_DIR / "_navigation.py").read_text(encoding="utf-8")
-    navigation = restore_legacy_navigation(navigation)
+    navigation = restore_legacy_navigation(restore_comparison(navigation, "navigation"))
     assert hashlib.sha256(navigation.encode()).hexdigest() == "c402e594d9311ac5e1212c4f44be4fe6481a462e6cc98f39e7cd7e651aaf5476"
 
 

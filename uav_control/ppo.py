@@ -6,7 +6,8 @@ import torch
 
 from ._validation import finite, scalar
 from .advantages import generalized_advantage_estimate
-from .losses import ppo_loss
+from .distributions import gaussian_entropy, gaussian_log_prob
+from .losses import PPOLoss, clipped_policy_loss, ppo_loss
 from .networks import ActorCritic, PolicyStep
 from .normalization import RunningNormalizer, normalize_advantages
 from .rollout import Rollout, RolloutBuffer, minibatch_indices
@@ -268,9 +269,9 @@ def _prepare_ppo_batch(rollout: Rollout, c: PPOConfig,
                     advantages.reshape(size), returns.reshape(size), reward_returns)
 
 
-def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: PPOBatch,
+def _optimize_ppo(model, optimizer: torch.optim.Optimizer, batch: PPOBatch,
                   c: PPOConfig, *, critic_states: torch.Tensor | None = None,
-                  generator: torch.Generator | None = None, trace=None) -> UpdateDiagnostics:
+                  generator: torch.Generator | None = None, trace=None, schedule=None) -> UpdateDiagnostics:
     """One shared update implementation; caller owns lifecycle and statistics."""
     device = batch.observations.device
     size = batch.advantages.numel()
@@ -282,19 +283,36 @@ def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: P
     peak = totals.new_zeros(())
     for epoch in range(c.learning_epochs):
         epoch_kl = torch.zeros((), device=device, dtype=torch.float64)
-        for indices in minibatch_indices(size, c.mini_batches, device=device,
-                                          shuffle=c.shuffle_minibatches, generator=generator):
-            current = model.evaluate_actions(batch.observations[indices], batch.actions[indices],
-                                              critic_states=None if critic_states is None else critic_states[indices])
+        partitions = (minibatch_indices(size, c.mini_batches, device=device,
+                                        shuffle=c.shuffle_minibatches, generator=generator)
+                      if schedule is None else schedule[epoch])
+        for indices in partitions:
+            if schedule is None:
+                current = model.evaluate_actions(batch.observations[indices], batch.actions[indices],
+                                                  critic_states=None if critic_states is None else critic_states[indices])
+                log_probs, entropy = current.log_probs, current.entropy
+            else:
+                # Comparison actors have their own optimizer. Critics use the same partitions separately.
+                mean = model.policy_mean(batch.observations[indices])
+                log_probs = gaussian_log_prob(batch.actions[indices], mean, model.log_std, **model.distribution_bounds)
+                entropy = gaussian_entropy(mean, model.log_std, reduction="mean", **model.distribution_bounds)
             if trace is not None:
-                trace.before(epoch + 1, steps % c.mini_batches + 1, indices, current.log_probs,
+                trace.before(epoch + 1, steps % c.mini_batches + 1, indices, log_probs,
                              optimizer.param_groups[0]["lr"])
-            losses = ppo_loss(
-                current.log_probs, batch.old_log_probs[indices], batch.advantages[indices],
-                current.values, batch.returns[indices], old_values=batch.old_values[indices],
-                entropy=current.entropy, ratio_clip=c.ratio_clip, value_clip=c.value_clip,
-                value_coefficient=c.value_coefficient, entropy_coefficient=c.entropy_coefficient,
-            )
+            if schedule is None:
+                losses = ppo_loss(
+                    log_probs, batch.old_log_probs[indices], batch.advantages[indices],
+                    current.values, batch.returns[indices], old_values=batch.old_values[indices],
+                    entropy=entropy, ratio_clip=c.ratio_clip, value_clip=c.value_clip,
+                    value_coefficient=c.value_coefficient, entropy_coefficient=c.entropy_coefficient,
+                )
+            else:
+                policy = clipped_policy_loss(log_probs, batch.old_log_probs[indices], batch.advantages[indices],
+                                             clip_range=c.ratio_clip)
+                regularizer = -c.entropy_coefficient * entropy.mean()
+                losses = PPOLoss(policy.loss + regularizer, policy.loss, policy.loss.new_zeros(()),
+                                 regularizer, policy.approx_kl, policy.clip_fraction)
+                finite(losses.total, "actor loss")
             optimizer.zero_grad(set_to_none=True)
             losses.total.backward()
             grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), c.max_grad_norm,
@@ -305,7 +323,7 @@ def _optimize_ppo(model: ActorCritic, optimizer: torch.optim.Optimizer, batch: P
             with torch.no_grad():
                 totals += torch.stack((losses.total, losses.policy, losses.value, losses.entropy_loss,
                                        losses.approx_kl, losses.clip_fraction, grad_norm,
-                                       current.entropy.mean())).detach()
+                                       entropy.mean())).detach()
                 epoch_kl += losses.approx_kl
                 peak = torch.maximum(peak, losses.approx_kl)
             steps += 1

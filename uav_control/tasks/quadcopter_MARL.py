@@ -18,7 +18,7 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
-from . import _episode, _navigation
+from . import _comparison, _episode, _navigation
 from ._scenario import ScenarioConfig
 from ._wind import WindConfig, WindState, reset_wind
 from ._actuation import Actuators, ControlLimits, decoupled_moments
@@ -74,6 +74,7 @@ class QuadcopterEnvCfgMARL(DirectMARLEnvCfg):
     state_space = -1
     debug_vis = True
     randomize_initial_age: bool = False
+    comparison_controller: str | None = None
     legacy_telemetry_dir: str | None = None  # Opt-in output; no telemetry during normal training.
 
     ui_window_class_type = QuadcopterEnvWindowMARL
@@ -294,8 +295,13 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         yaw = actions["Yaw"].clamp(-1.0, 1.0)
         collective = translation[:, 0]
         rotation = matrix_from_quat(self._robot.data.root_link_quat_w)
-        moment, self.actuators.gyro = decoupled_moments(
-            translation, yaw, rotation, self._robot.data.root_com_ang_vel_b, limits)
+        if getattr(self.cfg, "comparison_controller", None):
+            moment, self.actuators.gyro, command = decoupled_moments(
+                translation, yaw, rotation, self._robot.data.root_com_ang_vel_b, limits, return_command=True)
+            _comparison.record_command(self, command)
+        else:
+            moment, self.actuators.gyro = decoupled_moments(
+                translation, yaw, rotation, self._robot.data.root_com_ang_vel_b, limits)
         self._moment[:, 0] = moment
         self._thrust[:, 0, 2] = limits.thrust_to_weight * self._robot_weight * (collective + 1.0) / 2.0
         fM = torch.cat((self._thrust[:, 0, 2:3], self._moment[:, 0]), dim=1)
@@ -411,18 +417,27 @@ class QuadcopterEnvMARL(DirectMARLEnv):
             self.dragY_n.append(exf_n[0, 1].item())
             self.dragZ_n.append(exf_n[0, 2].item())
 
+        if getattr(self.cfg, "comparison_controller", None):
+            observations = _comparison.extend(self, observations)
         return observations
+
+    def _get_states(self):
+        return _comparison.timed_state(self.obs_dict, self.episode_length_buf, self.max_episode_length)
 
     def _get_rewards(self) -> dict[str, torch.Tensor]:
         terms = _navigation.components(self)
-        rewards1, rewards2 = _navigation.split_rewards(terms)
+        controller = getattr(self.cfg, "comparison_controller", None)
+        rewards1, rewards2 = _navigation.split_rewards(terms, controller)
         reward1 = torch.sum(torch.stack(list(rewards1.values())), dim=0)
-        reward2 = torch.sum(torch.stack(list(rewards2.values())), dim=0)
+        reward2 = reward1.clone() if controller == _comparison.TEAM else torch.sum(torch.stack(list(rewards2.values())), dim=0)
 
         # Optional diagnostics own separate per-agent component returns.
         if getattr(self, "_physical_diagnostics", None) is not None:
-            self._physical_diagnostics.measure(self, terms, {
-                "Translation": (rewards1, reward1), "Yaw": (rewards2, reward2)})
+            if controller == _comparison.TEAM:
+                self._physical_diagnostics.measure(self, terms, {"team": (terms, reward1)})
+            else:
+                self._physical_diagnostics.measure(self, terms, {
+                    "Translation": (rewards1, reward1), "Yaw": (rewards2, reward2)})
         return {"Translation": reward1, "Yaw": reward2}
 
     def _get_dones(self) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
@@ -459,6 +474,8 @@ class QuadcopterEnvMARL(DirectMARLEnv):
 
         self.check[env_ids] = False
         self.check_count[env_ids] = 0
+        if getattr(self.cfg, "comparison_controller", None):
+            _comparison.reset(self, env_ids)
         self.bonus[env_ids] = 0.0
         self.actuators.reset(env_ids)
         if getattr(self, "_physical_diagnostics", None) is not None:

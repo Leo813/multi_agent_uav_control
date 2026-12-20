@@ -18,7 +18,7 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import subtract_frame_transforms
-from . import _episode, _navigation
+from . import _comparison, _episode, _navigation
 from ._scenario import ScenarioConfig
 from ._wind import WindConfig, WindState, reset_wind
 from ._actuation import Actuators, ControlLimits, bounded_vector
@@ -64,6 +64,7 @@ class QuadcopterEnvCfgSARL(DirectRLEnvCfg):
     state_space = 0
     debug_vis = True
     randomize_initial_age: bool = False
+    comparison_controller: str | None = None
     legacy_telemetry_dir: str | None = None  # Opt-in output; no telemetry during normal training.
 
     ui_window_class_type = QuadcopterEnvWindow
@@ -145,6 +146,10 @@ class QuadcopterEnvSARL(DirectRLEnv):
                 self._episode_sums[key] = torch.zeros(self.num_envs, device=self.device)
             if cfg.rewards.motor_violation_penalty:
                 self._episode_sums["motor_violation"] = torch.zeros(self.num_envs, device=self.device)
+        if cfg.comparison_controller:
+            del self._episode_sums["moment_smoothing"]
+            for key in ("moment_smoothing_xy", "moment_smoothing_z"):
+                self._episode_sums[key] = torch.zeros(self.num_envs, device=self.device)
         # Get specific body indices
         self._body_id = self._robot.find_bodies("body")[0]
         self._robot_mass = self._robot.root_physx_view.get_masses()[0].sum()
@@ -269,6 +274,8 @@ class QuadcopterEnvSARL(DirectRLEnv):
         self._thrust[:, 0, 2] = limits.thrust_to_weight * self._robot_weight * (collective + 1.0) / 2.0
         fM = torch.cat((self._thrust[:, 0, 2:3], self._moment[:, 0]), dim=1)
         self.Forces.copy_(fM @ self.fM_to_forces.T)
+        if getattr(self.cfg, "comparison_controller", None):
+            _comparison.record_command(self, self._moment[:, 0])
         _episode.reference_first_command(self)
         self.actuators.constrain(self.Forces, self.M)
 
@@ -359,6 +366,9 @@ class QuadcopterEnvSARL(DirectRLEnv):
             self.dragY_n.append(exf_n[0, 1].item())
             self.dragZ_n.append(exf_n[0, 2].item())
 
+        if getattr(self.cfg, "comparison_controller", None):
+            observations = _comparison.extend(self, observations)
+            observations["critic"] = _comparison.timed_state(observations, self.episode_length_buf, self.max_episode_length)
         return observations
 
     def _get_rewards(self) -> torch.Tensor:
@@ -425,6 +435,8 @@ class QuadcopterEnvSARL(DirectRLEnv):
 
         self.check[env_ids] = False
         self.check_count[env_ids] = 0
+        if getattr(self.cfg, "comparison_controller", None):
+            _comparison.reset(self, env_ids)
         self.bonus[env_ids] = 0.0
         self.actuators.reset(env_ids)
         if getattr(self, "_physical_diagnostics", None) is not None:

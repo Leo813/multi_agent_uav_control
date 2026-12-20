@@ -107,8 +107,8 @@ class MultiAgentRollout:
     agents: dict[str, Rollout]
 
 
-class MultiAgentRolloutBuffer:
-    """Synchronized two-agent rows with one owned [T,N,S] centralized state.
+class StateRolloutBuffer:
+    """Synchronized policy rows with one owned [T,N,S] centralized state.
 
     Each field passed to add() except states is a mapping keyed by agent name.
     Individual rewards and boundaries are never combined. All fields for both
@@ -117,8 +117,8 @@ class MultiAgentRolloutBuffer:
 
     def __init__(self, horizon: int, num_envs: int, agent_dimensions: Mapping[str, tuple[int, int]],
                  state_dim: int, *, device: torch.device | str = "cpu", dtype: torch.dtype = torch.float32):
-        if not isinstance(agent_dimensions, Mapping) or len(agent_dimensions) != 2:
-            raise ValueError("Exactly two agent dimension entries are required")
+        if not isinstance(agent_dimensions, Mapping) or not agent_dimensions:
+            raise ValueError("Agent dimension entries are required")
         if any(not isinstance(name, str) or not name for name in agent_dimensions):
             raise ValueError("Agent names must be nonempty strings")
         if type(state_dim) is not int or state_dim <= 0:
@@ -160,6 +160,15 @@ class MultiAgentRolloutBuffer:
         for buffer in self._buffers.values():
             buffer.clear()
         self.position, self.prepared = 0, False
+
+
+class MultiAgentRolloutBuffer(StateRolloutBuffer):
+    """The original MAPPO interface always requires both agents."""
+
+    def __init__(self, horizon, num_envs, agent_dimensions, state_dim, **options):
+        if not isinstance(agent_dimensions, Mapping) or len(agent_dimensions) != 2:
+            raise ValueError("Exactly two agent dimension entries are required")
+        super().__init__(horizon, num_envs, agent_dimensions, state_dim, **options)
 
 
 def minibatch_indices(batch_size: int, mini_batches: int, *, device: torch.device | str = "cpu",

@@ -1,0 +1,115 @@
+{
+  "name": "comparison-v1-SARL",
+  "task": "SARL",
+  "mode": "strict_pair",
+  "moving_window": 20,
+  "common": {
+    "preset": "comparison-v1",
+    "runtime": {
+      "num_envs": 512,
+      "seed": 0,
+      "device": "cuda:0",
+      "checkpoint_interval": 0,
+      "tensorboard": true,
+      "randomize_initial_age": false
+    },
+    "control": {
+      "request_violation_mode": "recovery"
+    },
+    "goal": {
+      "radius": 0.4,
+      "hover_seconds": 3,
+      "bonus": 200
+    },
+    "wind": {
+      "mode": "zero",
+      "force_observation_std": 0.0
+    }
+  },
+  "stages": [
+    {
+      "id": "fundamental",
+      "scenario": {
+        "mode": "radial",
+        "start_position": [0,0,1],
+        "horizontal_distance_range": [0,1],
+        "goal_z_range": [1,1]
+      },
+      "wind": {
+        "mode": "zero",
+        "force_observation_std": 0.0
+      },
+      "block_transitions": 491520,
+      "max_transitions": 7864320,
+      "evaluation": {
+        "seeds": [0,1],
+        "num_envs": 64,
+        "steps": 1000
+      }
+    },
+    {
+      "id": "extended",
+      "scenario": {
+        "mode": "radial",
+        "start_position": [0,0,1],
+        "horizontal_distance_range": [1,2],
+        "goal_z_range": [0.5,1.5]
+      },
+      "wind": {
+        "mode": "zero",
+        "force_observation_std": 0.0
+      },
+      "block_transitions": 491520,
+      "max_transitions": 7864320,
+      "evaluation": {
+        "seeds": [0,1],
+        "num_envs": 64,
+        "steps": 1000
+      }
+    },
+    {
+      "id": "weak-wind",
+      "scenario": {
+        "mode": "radial",
+        "start_position": [0,0,1],
+        "horizontal_distance_range": [1,2],
+        "goal_z_range": [0.5,1.5]
+      },
+      "wind": {
+        "mode": "constant",
+        "assignment": "random_direction",
+        "speed_range": [0,0.5],
+        "force_observation_std": 0.0
+      },
+      "block_transitions": 491520,
+      "max_transitions": 7864320,
+      "evaluation": {
+        "seeds": [0,1],
+        "num_envs": 64,
+        "steps": 1000
+      }
+    },
+    {
+      "id": "random-wind",
+      "scenario": {
+        "mode": "radial",
+        "start_position": [0,0,1],
+        "horizontal_distance_range": [0,3],
+        "goal_z_range": [0.5,2]
+      },
+      "wind": {
+        "mode": "constant",
+        "assignment": "random_direction",
+        "speed_range": [0,1.5],
+        "force_observation_std": 0.0
+      },
+      "block_transitions": 491520,
+      "max_transitions": 15728640,
+      "evaluation": {
+        "seeds": [0,1],
+        "num_envs": 64,
+        "steps": 1000
+      }
+    }
+  ]
+}

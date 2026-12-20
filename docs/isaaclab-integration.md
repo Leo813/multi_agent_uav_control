@@ -59,6 +59,11 @@ selected device before optimizer construction.
 
 ## Adapter and episode-boundary contracts
 
+The original dimensions below apply without a preset. [Comparison inputs](four-controllers.md#inputs)
+use an explicit 22-column SARL critic observation or a 45-column MARL
+`_get_states()` result with the current row timer. All MARL names resolve to the
+same task registration. Reset and timeout semantics remain unchanged.
+
 Adapters preserve native device placement and reject shape/dtype/device
 mismatches. They clone execution actions to protect stored Gaussian samples;
 they do not clip actions, scale rewards, normalize observations, reset episodes,

@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 from time import perf_counter
 
+from .controllers import CONTROLLERS, PRESET, PRECISION_RADIUS, physical_task
+
 
 class ExperimentParser(argparse.ArgumentParser):
     def parse_args(self, args=None, namespace=None):
@@ -19,7 +21,8 @@ class ExperimentParser(argparse.ArgumentParser):
 
 def build_parser(app_launcher):
     parser = ExperimentParser(description="Independent UAV PPO/MAPPO with Isaac Lab 2.2.1", allow_abbrev=False)
-    parser.add_argument("--task", choices=("SARL", "MARL"))
+    parser.add_argument("--task", choices=CONTROLLERS)
+    parser.add_argument("--preset", choices=(PRESET,))
     parser.add_argument("--mode", choices=("train", "evaluate"), default="train")
     parser.add_argument("--num_envs", type=int, default=None, help="Override original task environment count")
     parser.add_argument("--updates", type=int, default=10, help="Additional complete learner updates")
@@ -72,6 +75,11 @@ def make_learner(task, device, experiment=None):
     from .experiment import resolve
 
     experiment = experiment or resolve(task)
+    if experiment["task"] != task:
+        raise ValueError("Experiment controller mismatch")
+    if experiment.get("preset") == PRESET:
+        from .comparison import ComparisonLearner
+        return ComparisonLearner(resolve(task, experiment), device)
     models = {a: ActorCritic(NetworkConfig(**c)).to(device) for a, c in experiment["networks"].items()}
 
     if task == "SARL":
@@ -87,6 +95,11 @@ def validate_learner(task, learner):
     from .mappo import MAPPOLearner
     from .ppo import PPOLearner
 
+    from .comparison import ComparisonLearner
+    if isinstance(learner, ComparisonLearner):
+        if learner.task != task or learner.dtype != torch.float32:
+            raise ValueError("Comparison checkpoint does not match selected task or native dtype")
+        return
     if task == "SARL" and isinstance(learner, PPOLearner):
         models = [(learner.model, learner.config, 19, 4, None)]
     elif task == "MARL" and isinstance(learner, MAPPOLearner):
@@ -115,6 +128,10 @@ def prepare_experiment(args, loaded=None):
     from .experiment import RUNTIME_DEFAULTS, read_config, resolve
 
     document = read_config(args.config)
+    if getattr(args, "preset", None):
+        if document.get("preset", args.preset) != args.preset:
+            raise ValueError("Preset mismatch")
+        document["preset"] = args.preset
     # Parser defaults are fallback values only, never overrides of JSON fields.
     explicit = getattr(args, "_explicit", set())
     overrides = {k: getattr(args, k) for k in RUNTIME_DEFAULTS
@@ -123,6 +140,11 @@ def prepare_experiment(args, loaded=None):
         validate_learner(args.task, loaded.learner)
     experiment = resolve(args.task, document, overrides,
                          configuration(loaded.learner) if loaded else None)
+    if experiment.get("preset"):
+        if args.mode == "train" and experiment["goal"]["radius"] == PRECISION_RADIUS:
+            raise ValueError("Precision scoring is evaluation-only")
+        if args.checkpoint_out and args.checkpoint_out.exists():
+            raise ValueError("Comparison checkpoints require a new destination")
     if args.mode != "train" or args.checkpoint is not None:
         experiment["runtime"]["randomize_initial_age"] = False
     for key, value in experiment["runtime"].items():
@@ -200,7 +222,7 @@ def _run(args):
             loaded = _load_parent(args, args.device)
     seed_everything(args.seed)
     register_tasks()
-    spec = TASKS[args.task]
+    spec = TASKS[physical_task(args.task)]
     module, name = spec.config_entry_point.split(":")
     cfg = getattr(importlib.import_module(module), name)()
     if args.num_envs is not None:
@@ -212,6 +234,14 @@ def _run(args):
     cfg.wind = WindConfig(**experiment["wind"])
     cfg.goal = GoalConfig(**experiment["goal"])
     cfg.rewards = RewardConfig(**experiment["rewards"])
+    if experiment.get("preset"):
+        cfg.comparison_controller = args.task
+        if args.task == "SARL":
+            cfg.observation_space = 21
+            cfg.state_space = 22
+        else:
+            cfg.observation_spaces = {"Translation": 27, "Yaw": 17}
+            cfg.state_space = 45
     cfg.randomize_initial_age = args.randomize_initial_age
     cfg.legacy_telemetry_dir = (str(args.legacy_telemetry_dir.expanduser().resolve())
                                 if args.legacy_telemetry_dir is not None else None)
@@ -219,6 +249,8 @@ def _run(args):
     validate_learner(args.task, learner)
     experiment["runtime"]["num_envs"] = getattr(cfg.scene, "num_envs", args.num_envs)
     metadata_record = run_metadata(args, cfg, learner) if args.managed_outputs else {}
+    if experiment.get("preset"):
+        metadata_record["comparison"] = learner.contract
     if loaded and loaded.legacy_import:
         metadata_record["legacy_kl_import"] = loaded.legacy_import
     with RunOutputs(experiment, metadata_record) as outputs:

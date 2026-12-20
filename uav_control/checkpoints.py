@@ -11,6 +11,8 @@ import zipfile
 
 import torch
 
+from .comparison import ComparisonLearner
+from .controllers import PRESET
 from .mappo import AGENTS, MAPPOConfig, MAPPOLearner
 from .networks import ActorCritic, NetworkConfig
 from .ppo import PPOConfig, PPOLearner
@@ -18,10 +20,13 @@ from .training import Progress, Trainer
 
 
 FORMAT_VERSION = 2
+COMPARISON_VERSION = 3
 SEMANTICS = 'frozen-normalizers-population-variance-v1'
 
 
 def _parts(learner):
+    if isinstance(learner, ComparisonLearner):
+        return dict(learner.parts())
     if isinstance(learner, MAPPOLearner):
         return {a: (learner.models[a], learner.optimizers[a], learner.configs[a],
                     {'observation': learner.observation_normalizers[a], 'state': learner.state_normalizers[a],
@@ -33,6 +38,13 @@ def _parts(learner):
 
 
 def configuration(learner):
+    if isinstance(learner, ComparisonLearner):
+        return dict(algorithm='ppo' if learner.task == 'SARL' else 'mappo',
+                    task=learner.task, preset=PRESET, contract=learner.contract,
+                    control=learner.control, rewards=learner.rewards,
+                    dtype=str(learner.dtype), semantics=SEMANTICS,
+                    networks={a: asdict(m.config) for a, m in learner.models.items()},
+                    learners={a: asdict(c) for a, c in learner.configs.items()})
     return dict(algorithm='mappo' if isinstance(learner, MAPPOLearner) else 'ppo',
                 dtype=str(learner.dtype), semantics=SEMANTICS,
                 networks={a: asdict(m.config) for a, (m, _, _, _) in _parts(learner).items()},
@@ -77,7 +89,8 @@ def save_checkpoint(path, trainer: Trainer, *, include_environment=False):
                                    for name, scaler in scalers.items()})
               for a, (m, o, _, scalers) in _parts(learner).items()}
     interaction = trainer.collector.state_dict() if include_environment else None
-    payload = _data_only(dict(format_version=FORMAT_VERSION, configuration=configuration(learner), agents=agents,
+    version = COMPARISON_VERSION if isinstance(learner, ComparisonLearner) else FORMAT_VERSION
+    payload = _data_only(dict(format_version=version, configuration=configuration(learner), agents=agents,
                              progress=asdict(trainer.progress), rng=_rng_state(), device=str(learner.device),
                              torch_version=str(torch.__version__),
                              interaction=interaction))
@@ -87,7 +100,14 @@ def save_checkpoint(path, trainer: Trainer, *, include_environment=False):
         temporary = Path(file.name)
     try:
         torch.save(payload, temporary)  # Modern ZIP state dictionaries; no module instances.
-        os.replace(temporary, destination)
+        if version == COMPARISON_VERSION:
+            # Publish only to a new path, even if a destination appeared during serialization.
+            if os.name == "nt":
+                os.rename(temporary, destination)  # Windows rename fails on an existing file.
+            else:
+                os.link(temporary, destination)
+        else:
+            os.replace(temporary, destination)
     finally:
         if temporary.exists():
             temporary.unlink()
@@ -171,12 +191,14 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
     _keys(payload, ('format_version', 'configuration', 'agents', 'progress', 'rng', 'device',
                     'torch_version', 'interaction'), 'checkpoint')
     version = payload['format_version']
-    if type(version) is not int or version not in (1, FORMAT_VERSION):
+    if type(version) is not int or version not in (1, FORMAT_VERSION, COMPARISON_VERSION):
         raise ValueError("Unsupported checkpoint version")
     if enable_legacy_kl and (version != 1 or payload['interaction'] is not None):
         raise ValueError("KL import requires a version-1 checkpoint without an interaction snapshot")
     cfg = payload['configuration']
-    _keys(cfg, ('algorithm', 'dtype', 'semantics', 'networks', 'learners'), 'configuration')
+    comparison = version == COMPARISON_VERSION
+    extra = ('task', 'preset', 'contract', 'control', 'rewards') if comparison else ()
+    _keys(cfg, ('algorithm', 'dtype', 'semantics', 'networks', 'learners', *extra), 'configuration')
     if cfg['algorithm'] not in ('ppo', 'mappo') or cfg['semantics'] != SEMANTICS:
         raise ValueError("Unsupported learner or normalization semantics")
     if cfg['dtype'] not in ('torch.float32', 'torch.float64'):
@@ -184,7 +206,7 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
     names = AGENTS if cfg['algorithm'] == 'mappo' else ('policy',)
     for key in ('networks', 'learners'):
         _keys(cfg[key], names, key)
-    _keys(payload['agents'], names, 'agents')
+
     model_configs, configs = {}, {}
     config_type = MAPPOConfig if cfg['algorithm'] == 'mappo' else PPOConfig
     keys = {f.name for f in fields(config_type)}
@@ -207,9 +229,23 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
     dtype = torch.float32 if cfg['dtype'] == 'torch.float32' else torch.float64
     # Constructing a loaded policy must not unexpectedly consume the caller's CPU RNG.
     with torch.random.fork_rng(devices=[]):
-        models = {a: ActorCritic(c).to(device=device, dtype=dtype) for a, c in model_configs.items()}
-        learner = (MAPPOLearner(models, configs) if cfg['algorithm'] == 'mappo'
-                   else PPOLearner(models['policy'], configs['policy']))
+        if comparison:
+            from .experiment import resolve
+            document = {k: cfg[k] for k in ('preset', 'networks', 'learners', 'control', 'rewards')}
+            experiment = resolve(cfg['task'], document)
+            learner = ComparisonLearner(experiment, device, dtype)
+            if configuration(learner) != cfg:
+                raise ValueError("Incompatible comparison checkpoint contract")
+        else:
+            models = {a: ActorCritic(c).to(device=device, dtype=dtype) for a, c in model_configs.items()}
+            learner = (MAPPOLearner(models, configs) if cfg['algorithm'] == 'mappo'
+                       else PPOLearner(models['policy'], configs['policy']))
+    _keys(payload['agents'], _parts(learner), 'agents')
+    _keys(payload['progress'], ('updates', 'vector_steps', 'transitions'), 'progress')
+    progress = Progress(**payload['progress'])
+    if comparison and (progress.vector_steps != progress.updates * learner.horizon
+                       or progress.transitions < progress.vector_steps):
+        raise ValueError("Inconsistent comparison counters")
     for a, (model, optimizer, c, scalers) in _parts(learner).items():
         state = payload['agents'][a]
         _keys(state, ('model', 'optimizer', 'normalizers'), 'agent state')
@@ -219,6 +255,18 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
         rate = state['optimizer']['param_groups'][0]['lr']
         if c.adaptive_lr and not c.min_lr <= rate <= c.max_lr:
             raise ValueError("Adaptive learning rate is outside configured bounds")
+        if comparison:
+            moments = state['optimizer']['state']
+            count = len(optimizer.param_groups[0]['params']) if progress.updates else 0
+            if len(moments) != count:
+                raise ValueError("Incomplete comparison optimizer")
+            steps = {m['step'].item() for m in moments.values()} or {0}
+            minimum = progress.updates * c.mini_batches
+            maximum = minimum * c.learning_epochs
+            if len(steps) != 1 or not minimum <= next(iter(steps)) <= maximum:
+                raise ValueError("Inconsistent optimizer counters")
+            if a.startswith('critic_') and (rate != c.learning_rate or steps != {maximum}):
+                raise ValueError("Corrupt critic schedule")
         optimizer.load_state_dict(state['optimizer'])
         _keys(state['normalizers'], scalers, 'normalizers')
         for name, scaler in scalers.items():
@@ -230,9 +278,9 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
             _validate_module_state(saved, scaler.state_dict())
             if (saved['variance'] < 0).any() or saved['count'].item() <= 0:
                 raise ValueError("Invalid running moments")
+            if comparison and saved['count'].item() != progress.transitions + 1:
+                raise ValueError("Inconsistent comparison normalizer count")
             scaler.load_state_dict(saved, strict=True)
-    _keys(payload['progress'], ('updates', 'vector_steps', 'transitions'), 'progress')
-    progress = Progress(**payload['progress'])
     _keys(payload['rng'], ('python', 'torch', 'cuda'), 'RNG')
     random.Random().setstate(payload['rng']['python'])
     torch.Generator().set_state(payload['rng']['torch'])

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from .mappo import MAPPOConfig
+from .controllers import PRESET, TEAM, DUAL, comparison_defaults, validate_comparison
 from .networks import NetworkConfig
 from .ppo import PPOConfig
 from .tasks._actuation import ControlLimits
@@ -17,7 +18,7 @@ from .tasks._scenario import ScenarioConfig
 from .tasks._wind import WindConfig
 
 
-SECTIONS = ("task", "runtime", "networks", "learners", "control", "scenario", "wind", "goal", "rewards")
+SECTIONS = ("task", "preset", "runtime", "networks", "learners", "control", "scenario", "wind", "goal", "rewards")
 
 
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
@@ -111,8 +112,28 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     runtime.update(_object(document.get("runtime", {}), runtime, "runtime"))
     runtime.update(_object(runtime_overrides or {}, runtime, "runtime overrides"))
     validate_runtime(runtime)
-    network_defaults, learner_defaults = defaults(task)
+    saved = checkpoint_configuration or {}
+    preset = document.get("preset", saved.get("preset", PRESET if task in (TEAM, DUAL) else None))
+    if ("preset" in document or preset is not None or task in (TEAM, DUAL)) and preset != PRESET:
+        raise ValueError("Unknown controller preset")
+    if checkpoint_configuration is not None and (preset != saved.get("preset") or task != saved.get("task", task)):
+        raise ValueError("Checkpoint controller or preset mismatch")
+    network_defaults, learner_defaults = comparison_defaults(task) if preset else defaults(task)
     resolved = {"task": task, "runtime": runtime}
+    if preset:
+        resolved["preset"] = preset
+        document = dict(document)
+        sections = dict(goal=dict(radius=.4), wind=dict(force_observation_std=0.),
+                        control=dict(request_violation_mode="recovery"),
+                        rewards=dict(profile="refined", time_penalty=0., motor_violation_penalty=-10.,
+                                     moment_smoothing=-.1))
+        for key, settings in sections.items():
+            if key in saved:
+                settings.update(saved[key])
+            supplied = document.get(key, {})
+            if not isinstance(supplied, dict):
+                raise ValueError(f"{key} must be an object")
+            document[key] = dict(settings, **supplied)
     for section, schema in (("control", ControlLimits), ("goal", GoalConfig), ("rewards", RewardConfig)):
         supplied = _object(document.get(section, {}), (f.name for f in fields(schema)), section)
         if section == "rewards" and any(value is None for value in supplied.values()):
@@ -165,4 +186,9 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
         samples = config["horizon"] * count
         if samples % config["mini_batches"]:
             raise ValueError(f"learners.{agent}.mini_batches must divide the rollout sample count ({samples})")
+    if preset:
+        validate_comparison(resolved)
+        for key in ("control", "rewards"):
+            if key in saved and any(resolved[key][k] != v for k, v in saved[key].items()):
+                raise ValueError(f"Checkpoint conflict: {key}")
     return resolved

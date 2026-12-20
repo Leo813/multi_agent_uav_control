@@ -10,6 +10,7 @@ import sys
 import time
 
 from .checkpoints import configuration, load_checkpoint
+from .controllers import contract
 from .experiment import _pairs
 from .launcher import validate_learner
 from .run_outputs import atomic_json
@@ -24,6 +25,12 @@ def read(path):
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def evaluation_id(config):
+    """Bind a receipt to every resolved setting except the per-attempt destination."""
+    settings = dict(config, runtime=dict(config["runtime"], output_dir=""))
+    return hashlib.sha256(json.dumps(settings, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 def checkpoint(task, path, device):
@@ -51,6 +58,8 @@ def _physical(record, expected, config, meta):
              and 0 <= d["physical/navigation/occupancy_fraction"] <= 1
              and all(type(c) is int and c >= 0 for c in counts) and sum(counts) == n, "physical counts")
     c = config["control"]
+    if config.get("preset"):
+        _require(d["physical/control/applied_violations"] == 0, "applied motor violation")
     low, high = (d["physical/control/applied_motor_force_" + k] for k in ("min", "max"))
     _require(c["min_motor_force"] - 1e-7 <= low <= high <= c["max_motor_force"] + 1e-7, "applied force")
     if expected > d["physical/navigation/starts"]:
@@ -80,6 +89,8 @@ def _verify(folder, mode, config, parent, progress):
     _require(meta["headless"] and meta["num_envs"] == rt["num_envs"] and meta["seed"] == rt["seed"]
              and all(meta[k] == config[k] for k in ("scenario", "wind", "goal", "rewards", "control")), "metadata")
     result = dict(run=str(run), parent=parent)
+    if config.get("preset"):
+        _require(meta["comparison"] == contract(task), "comparison features or reward routing")
     if mode == "evaluate":
         data = read(run / "evaluation" / "results.json")
         metrics = data["result"]
@@ -88,6 +99,14 @@ def _verify(folder, mode, config, parent, progress):
                  and data["deterministic"] is True and data["seed"] == rt["seed"]
                  and data["requested_steps"] == metrics["vector_steps"] == steps
                  and metrics["transitions"] == steps * rt["num_envs"], "evaluation provenance or counters")
+        if config.get("preset"):
+            d = metrics["diagnostics"]
+            result.update(sha256=digest(parent), configuration=evaluation_id(config), deterministic=True,
+                          applied_violations=d["physical/control/applied_violations"],
+                          unfinished=d["physical/navigation/starts"] - d["physical/completed_episodes"],
+                          raw_fraction=d["physical/request/any/fraction"],
+                          angular=d.get("physical/flight/in_goal/angular_speed_mean"),
+                          system=d.get("physical/system_reward/episode_return_mean"))
         return dict(result, transitions=metrics["transitions"], seed=rt["seed"],
                     **_physical(metrics, metrics["transitions"], config, meta))
 
@@ -103,6 +122,12 @@ def _verify(folder, mode, config, parent, progress):
             expected["transitions"] += stride
             _require(row["progress"] == expected, "update counters")
             counts = _physical(row, stride, config, meta)
+            if config.get("preset"):
+                c = next(iter(config["learners"].values()))
+                for key in contract(task)["critics"]:
+                    report = row["optimization"]["critic_" + key]
+                    _require(report["optimizer_steps"] == c["learning_epochs"] * c["mini_batches"]
+                             and report["learning_rate"] == c["learning_rate"], "critic schedule")
             for agent in config["learners"]:
                 stats = row["rollout"][agent]
                 _require(math.isfinite(row["optimization"][agent]["total_loss"])
@@ -111,6 +136,7 @@ def _verify(folder, mode, config, parent, progress):
         _require(not stream.read().strip(), "extra updates")
     path = run / "checkpoints" / "final.pt"
     actual, learning = checkpoint(task, path, rt["device"])
+    _require(learning.get("preset") == config.get("preset"), "checkpoint preset")
     _require(actual == expected == status["progress"], "final checkpoint counters")
     _require(all(json.loads(json.dumps(learning[k])) == config[k] for k in ("networks", "learners")),
              "checkpoint learning configuration")
@@ -122,7 +148,8 @@ def child(root, block, mode, experiment, state):
     parent = state["checkpoint"]
     if parent:
         _require(digest(parent) == state["sha256"], "source checkpoint changed")
-    base = root / "children" / f"{block:06d}-{mode[0]}"
+    suffix = str(experiment["runtime"]["seed"]) if mode == "evaluate" and experiment.get("preset") else ""
+    base = root / "children" / f"{block:06d}-{mode[0]}{suffix}"
     base.mkdir(parents=True, exist_ok=True)
     attempts = sorted(base.iterdir(), key=lambda path: int(path.name))
     last = attempts[-1] if attempts else None
@@ -135,6 +162,11 @@ def child(root, block, mode, experiment, state):
     if parent:
         runtime["randomize_initial_age"] = False
     config = dict(experiment, runtime=runtime)
+    if experiment.get("preset") and last:
+        _require(reuse, "ambiguous comparison attempt, inspect artifacts before resuming")
+        _require(read(folder / "input.json") == config, "stale comparison request")
+        if parent:
+            _require(read(folder / "source.json") == {"sha256": state["sha256"]}, "stale checkpoint receipt")
     if not reuse:
         folder.mkdir()
         source = folder / "input.json"
@@ -143,6 +175,8 @@ def child(root, block, mode, experiment, state):
                    "--task", config["task"], "--mode", mode, "--config", str(source)]
         if parent:
             command.extend(["--checkpoint", parent])
+            if experiment.get("preset"):
+                atomic_json(folder / "source.json", {"sha256": state["sha256"]})
         atomic_json(folder / "command.json", command)
         print(f"{mode} block {block} in {folder}", flush=True)
         start = time.monotonic()
