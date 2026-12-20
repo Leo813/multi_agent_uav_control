@@ -10,6 +10,10 @@ files and TensorBoard are independent of measurement.
 
 ## Sampling and episode boundaries
 
+The [comparison preset](four-controllers.md#diagnostics) adds distance and
+direction summaries, arrival and hold measures, outcome-specific component
+returns and explicit applied-limit checks. Team reward is counted once.
+
 The adapter attaches a device-side accumulator before the first reset. It
 ignores stale native extras and leaves the learning interface unchanged.
 Isaac Lab 2.2.1 determines done flags after physics, builds the physical reset

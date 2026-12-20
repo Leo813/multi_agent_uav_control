@@ -6,6 +6,10 @@ under `uav_control/`; importing the base package does not load PyTorch.
 
 ## Configuration and architecture
 
+For opt-in [comparison SARL](four-controllers.md), `ComparisonLearner` uses the
+same PPO math with separate optimizers and a critic-only timer. The shared
+trunk and original defaults below remain available without the preset.
+
 `networks.NetworkConfig` defaults to 19 observations, four actions, a shared
 64/64 ELU trunk, distinct linear mean/value heads, and a trainable,
 state-independent log-standard-deviation vector initialized to zero. This

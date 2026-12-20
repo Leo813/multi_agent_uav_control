@@ -7,6 +7,11 @@ Core modules import neither Gymnasium nor Isaac Lab/Sim.
 
 ## Experiment configuration
 
+The optional top-level `"preset": "comparison-v1"` selects the
+[four-controller workflow](four-controllers.md) with separate actor and critic
+steps and version 3 checkpoints. The original configuration and v1/v2
+compatibility rules below still apply to experiments without a preset.
+
 The native launcher accepts `--config experiment.json`. Fresh-run precedence is
 existing defaults, then JSON, then **explicit** CLI runtime options (including
 options equal to their defaults). `--task SARL|MARL` remains required. The

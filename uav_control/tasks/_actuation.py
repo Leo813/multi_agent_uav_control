@@ -45,12 +45,15 @@ def bounded_vector(actions, budget):
     return actions * (budget / actions.norm(dim=1, keepdim=True).clamp_min(1.0))
 
 
-def decoupled_moments(translation, yaw, rotation, omega_b, limits):
+def decoupled_moments(translation, yaw, rotation, omega_b, limits, *, return_command=False):
     """World virtual moment, body-to-world R columns and body rates, batched."""
     tau_w = bounded_vector(translation[:, 1:], limits.roll_pitch_moment)
     projected = torch.bmm(tau_w[:, None], rotation[:, :, :2]).squeeze(1)
     x, y, z = omega_b.unbind(dim=1)
     gyro = YAW_INERTIA * torch.stack((y * z, -x * z), dim=1)
+    if return_command:
+        command = torch.cat((projected, yaw * limits.yaw_moment), dim=1)
+        return torch.cat((projected + gyro, command[:, 2:]), dim=1), gyro, command
     return torch.cat((projected + gyro, yaw * limits.yaw_moment), dim=1), gyro
 
 

@@ -1,0 +1,8 @@
+{
+  "preset": "comparison-v1",
+  "runtime": {"num_envs": 64, "eval_steps": 1000, "physical_diagnostics": true, "headless": true},
+  "goal": {"radius": 0.25, "hover_seconds": 3},
+  "scenario": {"mode": "radial", "horizontal_distance_range": [0, 1], "goal_z_range": [1, 1]},
+  "control": {"request_violation_mode": "strict"},
+  "wind": {"mode": "zero", "force_observation_std": 0.0}
+}

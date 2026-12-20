@@ -1,5 +1,9 @@
 # Checkpoint-based curricula
 
+For the opt-in `strict_pair` mode see the [four comparison plans](four-controllers.md#progression).
+It uses two separate strict receipts at every block and preserves best and last
+checkpoints by stage. The fixed and hybrid modes below keep their existing gates.
+
 From the repository root, use the [prepared environment](../README.md#prepared-isaac-lab-environment)
 and a new, short output path. The [runnable example](../examples/curriculum-smoke.json)
 uses 64 environments and one complete SARL update per stage. For MARL, change

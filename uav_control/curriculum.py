@@ -9,7 +9,8 @@ import json
 import os
 from pathlib import Path
 
-from ._curriculum_runs import checkpoint, child, digest, read
+from ._curriculum_runs import checkpoint, child, digest, evaluation_id, read
+from .controllers import HOLD_RADIUS, PRESET
 from .experiment import _object, resolve
 from .run_outputs import atomic_json
 from .training import Progress
@@ -48,12 +49,15 @@ def resolve_curriculum(document, starting=None):
     _fields(document, "curriculum", "name task mode common stages", "moving_window")
     name = _name(document["name"])
     task, mode = document["task"], document["mode"]
-    if mode not in ("fixed", "hybrid"):
-        raise ValueError("mode must be fixed or hybrid")
+    paired = mode == "strict_pair"
+    if mode not in ("fixed", "hybrid", "strict_pair"):
+        raise ValueError("mode must be fixed, hybrid or strict_pair")
     if not isinstance(document["stages"], list) or not document["stages"]:
         raise ValueError("stages must be a nonempty array")
     common = document["common"]
-    _fields(common, "common", "runtime", "scenario wind control goal rewards networks learners")
+    _fields(common, "common", "runtime", "preset scenario wind control goal rewards networks learners")
+    if paired and (common.get("preset") != PRESET or starting or len(document["stages"]) != 4):
+        raise ValueError("strict_pair requires four fresh comparison stages")
     overrides = dict(headless=True, physical_diagnostics=True, managed_outputs=True)
     _fields(common["runtime"], "common.runtime", "num_envs",
             "device seed rendering_mode checkpoint_interval tensorboard randomize_initial_age "
@@ -66,6 +70,8 @@ def resolve_curriculum(document, starting=None):
     if starting:
         initial, learning = checkpoint(task, starting, common["runtime"].get("device", "cuda:0"))
     base = resolve(task, common, overrides, learning)
+    if base.get("preset") and (starting or base["goal"]["radius"] != HOLD_RADIUS):
+        raise ValueError("Comparison curricula start fresh and use the training hold")
     horizon = next(iter(base["learners"].values()))["horizon"]
     stride = base["runtime"]["num_envs"] * horizon
     stages = []
@@ -84,7 +90,10 @@ def resolve_curriculum(document, starting=None):
             raise ValueError(f"{key}: budgets must be ordered whole blocks of complete {stride}-transition updates")
         if type(stage.get("pause_after", False)) is not bool:
             raise ValueError("pause_after must be boolean")
-        if mode == "hybrid":
+        if paired:
+            if "gate" in stage or minimum or "evaluation" not in stage:
+                raise ValueError("strict_pair uses both seeds at every block without a legacy gate")
+        elif mode == "hybrid":
             _gate(stage.get("gate"))
             if "evaluation" not in stage:
                 raise ValueError("Hybrid stages require evaluation")
@@ -101,7 +110,20 @@ def resolve_curriculum(document, starting=None):
         if train["wind"]["force_observation_std"] != base["wind"]["force_observation_std"]:
             raise ValueError("Observation noise must stay constant across stages")
         evaluation, interval = None, None
-        if "evaluation" in stage:
+        if paired:
+            ev = stage["evaluation"]
+            if (ev != dict(seeds=[0, 1], num_envs=64, steps=1000)
+                    or any(type(v) is not int for v in [*ev["seeds"], ev["num_envs"], ev["steps"]])):
+                raise ValueError("strict_pair requires seeds 0 and 1 at 64 x 1000")
+            if train["control"]["request_violation_mode"] != "recovery":
+                raise ValueError("Comparison training requires recovery mode")
+            interval = block
+            settings["control"] = dict(train["control"], request_violation_mode="strict")
+            evaluation = [resolve(task, settings, dict(overrides, updates=0, num_envs=64, seed=seed,
+                                                       eval_steps=1000, randomize_initial_age=False, tensorboard=False))
+                          for seed in ev["seeds"]]
+            stage = dict(stage, success_percent=95 if len(stages) == 3 else 85)
+        elif "evaluation" in stage:
             ev = stage["evaluation"]
             _fields(ev, "evaluation", "every_blocks num_envs steps seed")
             interval = block * _integer(ev["every_blocks"], "every_blocks")
@@ -139,6 +161,63 @@ def decision(stage, local, limit, streak, evaluation):
     return ("budget_exhausted" if local == limit else "continue"), reason, 0
 
 
+def paired_decision(stage, local, limit, checkpoint_hash, results):
+    """A single frozen checkpoint must qualify separately on both seeds."""
+    threshold = stage["success_percent"]
+    if not checkpoint_hash or len(results) != 2 or len(stage["evaluate"]) != 2:
+        raise ValueError("Missing strict pair")
+    qualifies = True
+    for seed, (cfg, r) in enumerate(zip(stage["evaluate"], results)):
+        if (cfg["control"]["request_violation_mode"] != "strict" or cfg["goal"]["radius"] != HOLD_RADIUS
+                or cfg["runtime"]["seed"] != seed or r["seed"] != seed or r["sha256"] != checkpoint_hash
+                or r["configuration"] != evaluation_id(cfg) or r["deterministic"] is not True
+                or r["transitions"] != 64000 or r["applied_violations"] != 0):
+            raise ValueError("Stale, unsafe or incompatible strict evaluation")
+        n = r["episodes"]
+        counts = [r[k] for k in ("successes", "failures", "timeouts")]
+        if any(type(v) is not int or v < 0 for v in [n, *counts]) or sum(counts) != n or n > 64000:
+            raise ValueError("Invalid strict episode counts")
+        qualifies &= n >= 64 and 100 * counts[0] >= threshold * n and 100 * counts[1] <= (100 - threshold) * n
+    if qualifies:
+        return "advance", "both strict seeds qualified", 1
+    return ("budget_exhausted" if local == limit else "continue"), "strict pair missed", 0
+
+
+def _strict_pair(root, state, current, stage, limit):
+    results = current.setdefault("seeds", [])
+    parent = current["train"]
+    if (state["sha256"] != parent["sha256"] or state["checkpoint"] != parent["checkpoint"]
+            or state["progress"] != parent["progress"] or len(results) > 2):
+        raise ValueError("Inconsistent pending comparison block")
+    for seed, config in enumerate(stage["evaluate"]):
+        # Existing requests are reverified by child() without dispatching a process.
+        if seed < len(results):
+            receipt = results[seed]
+            if (not Path(receipt["run"]).is_dir() or receipt["configuration"] != evaluation_id(config)
+                    or receipt["sha256"] != state["sha256"]):
+                raise ValueError("Missing or stale committed seed")
+        result = child(root, len(state["blocks"]), "evaluate", config, state)
+        if seed < len(results):
+            if results[seed] != result:
+                raise ValueError("Changed strict receipt")
+            continue
+        results.append(result)
+        state["evaluation_transitions"] += result["transitions"]
+        state["evaluation_seconds"] += result["seconds"]
+        atomic_json(root / "state.json", state)
+    outcome = paired_decision(stage, state["stage_transitions"], limit, state["sha256"], results)
+    if all(r["episodes"] >= 64 for r in results):
+        rank = [min(r["successes"] / r["episodes"] for r in results), -max(r["raw_fraction"] for r in results),
+                -max(r["angular"] if r["angular"] is not None else 1e30 for r in results),
+                min(r["system"] for r in results)]
+        best = state.setdefault("best", {})
+        if stage["id"] not in best or rank > best[stage["id"]]["rank"]:
+            best[stage["id"]] = dict(rank=rank, checkpoint=parent["checkpoint"], sha256=parent["sha256"],
+                                     transitions=parent["progress"]["transitions"])
+    state.setdefault("last", {})[stage["id"]] = dict(checkpoint=parent["checkpoint"], sha256=parent["sha256"])
+    return outcome
+
+
 def _block(root, plan, state):
     index = state["stage_index"]
     stage = plan["stages"][index]
@@ -156,11 +235,14 @@ def _block(root, plan, state):
     current = blocks[-1]
     local = state["stage_transitions"]
     evaluation = None
-    if stage["interval"] and local % stage["interval"] == 0:
-        evaluation = child(root, len(blocks), "evaluate", stage["evaluate"], state)
-        state["evaluation_transitions"] += evaluation["transitions"]
-        state["evaluation_seconds"] += evaluation["seconds"]
-    action, reason, streak = decision(stage, local, state["limits"][index], state["streak"], evaluation)
+    if plan["mode"] == "strict_pair":
+        action, reason, streak = _strict_pair(root, state, current, stage, state["limits"][index])
+    else:
+        if stage["interval"] and local % stage["interval"] == 0:
+            evaluation = child(root, len(blocks), "evaluate", stage["evaluate"], state)
+            state["evaluation_transitions"] += evaluation["transitions"]
+            state["evaluation_seconds"] += evaluation["seconds"]
+        action, reason, streak = decision(stage, local, state["limits"][index], state["streak"], evaluation)
     current.update(decision=action, reason=reason, evaluation=evaluation, streak=streak)
     state["streak"] = streak
     if action == "budget_exhausted":
@@ -204,6 +286,11 @@ def curves(root, state, window, *, filename="curves.csv"):
                     evaluation = block.get("evaluation") if progress == training["progress"] else None
                     for key in ("episodes", "success_rate", "failure_rate"):
                         result["eval_" + key] = evaluation[key] if evaluation else None
+                        if "seeds" in block:
+                            for seed in (0, 1):
+                                receipts = block["seeds"]
+                                result[f"seed{seed}_{key}"] = (receipts[seed][key] if seed < len(receipts)
+                                                              and progress == training["progress"] else None)
                     if stream.tell() == 0:
                         writer = csv.DictWriter(stream, fieldnames=list(result))
                         writer.writeheader()

@@ -14,7 +14,7 @@ from test_workflow import assert_tree_equal, clone_tree, learning_state, make_le
 from uav_control import launcher
 from uav_control.experiment import resolve
 from uav_control.isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapter
-from uav_control.tasks import _episode
+from uav_control.tasks import _comparison, _episode
 from uav_control.tasks._actuation import bounded_vector, decoupled_moments
 from uav_control.tasks._compat import quat_apply_inverse
 from uav_control.tasks._scenario import ScenarioConfig
@@ -91,7 +91,7 @@ def setup(multi, *, stagger=False, diagnostics=True):
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "QuadcopterEnv" + task)
     cls.bases = [ast.Name(id="Base", ctx=ast.Load())]
     cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and
-                n.name in ("_reset_idx", "_pre_physics_step", "_get_observations")]
+                n.name in ("_reset_idx", "_pre_physics_step", "_get_observations", "_get_states")]
     namespace = dict(globals(), subtract_frame_transforms=lambda p, q, goal: (quat_apply_inverse(q, goal - p), None))
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), "<native task>", "exec"), namespace)
     native = namespace[cls.name](multi, stagger)

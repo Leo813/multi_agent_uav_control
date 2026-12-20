@@ -26,6 +26,16 @@ rates. Use the originating revision and configuration for older checkpoints.
 Start fresh for both updated tasks.
 Importing `uav_control` does not load a simulator.
 
+## Four-controller comparison
+
+The table above describes the original defaults. Select `--preset comparison-v1`
+with `--task SARL`, `MARL`, `MARL_1C1H` or `MARL_1C2H` on either entry point.
+The [four planning examples](examples/comparison/) use the same physical limits,
+zero observation noise and a 0.40 m hold. Each plan starts fresh.
+See the [architecture and offline checks](docs/four-controllers.md) for Windows
+CMD commands that do not launch the simulator. Native validation and training
+are separate work after owner review and authorization.
+
 ## Prepared Isaac Lab environment
 
 The native target is **Windows 11, Python 3.11, Isaac Lab v2.2.1, and Isaac Sim

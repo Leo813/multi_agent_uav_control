@@ -74,37 +74,26 @@ class ActionEvaluation(NamedTuple):
     values: torch.Tensor
 
 
-class ActorCritic(nn.Module):
-    """Shared hidden trunk by default, with distinct linear policy/value heads.
+def dense_trunk(width, widths, activation):
+    activations = {"elu": nn.ELU, "relu": nn.ReLU, "tanh": nn.Tanh}
+    layers = []
+    for next_width in widths:
+        layers.extend((nn.Linear(width, next_width), activations[activation]()))
+        width = next_width
+    return nn.Sequential(*layers)
 
-    Inputs are already-preprocessed [B, O], with explicit [B, S] critic_states
-    when configured. sample_policy() uses only local observations. Values are in
-    critic coordinates; normalization belongs to the learner. No recurrent cache.
-    Move the model to its final device/dtype BEFORE constructing the learner.
-    """
 
-    def __init__(self, config: NetworkConfig | None = None):
+class GaussianActor(nn.Module):
+    """Local policy with no registered value parameters."""
+
+    def __init__(self, config: NetworkConfig):
         super().__init__()
-        self.config = config or NetworkConfig()
-        c = self.config
-        activations = {"elu": nn.ELU, "relu": nn.ReLU, "tanh": nn.Tanh}
-
-        def trunk(width, widths):
-            layers = []
-            for next_width in widths:
-                layers.extend((nn.Linear(width, next_width), activations[c.activation]()))
-                width = next_width
-            return nn.Sequential(*layers)
-
-        critic_dim = c.critic_observation_dim or c.observation_dim
-        critic_widths = c.hidden_sizes if c.critic_hidden_sizes is None else c.critic_hidden_sizes
-        self.policy_trunk = trunk(c.observation_dim, c.hidden_sizes)
-        self.value_trunk = None if c.shared else trunk(critic_dim, critic_widths)
-        width = c.hidden_sizes[-1] if c.hidden_sizes else c.observation_dim
-        self.policy_head = nn.Linear(width, c.action_dim)
-        self.value_head = nn.Linear(critic_widths[-1] if critic_widths else critic_dim, 1)
-        self.log_std = nn.Parameter(torch.full((c.action_dim,), float(c.initial_log_std)),
-                                    requires_grad=c.trainable_log_std)
+        self.config = config
+        self.policy_trunk = dense_trunk(config.observation_dim, config.hidden_sizes, config.activation)
+        width = config.hidden_sizes[-1] if config.hidden_sizes else config.observation_dim
+        self.policy_head = nn.Linear(width, config.action_dim)
+        self.log_std = nn.Parameter(torch.full((config.action_dim,), float(config.initial_log_std)),
+                                    requires_grad=config.trainable_log_std)
 
     def _check_input(self, data: torch.Tensor, dimension: int, name: str) -> None:
         floating(data, name, ndim=2)
@@ -117,6 +106,45 @@ class ActorCritic(nn.Module):
         """Actor-only evaluation; neither requires nor evaluates critic inputs."""
         self._check_input(observations, self.config.observation_dim, "observations")
         return self.policy_head(self.policy_trunk(observations))
+
+    @property
+    def distribution_bounds(self) -> dict[str, float]:
+        return {"min_log_std": self.config.min_log_std, "max_log_std": self.config.max_log_std}
+
+    @torch.no_grad()
+    def sample_policy(self, observations: torch.Tensor, *, deterministic: bool = False) -> PolicySample:
+        mean = self.policy_mean(observations)
+        actions = sample_actions(mean, self.log_std, deterministic=deterministic, **self.distribution_bounds)
+        return PolicySample(actions, gaussian_log_prob(actions, mean, self.log_std, **self.distribution_bounds))
+
+    def policy_log_probs(self, observations: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
+        return gaussian_log_prob(actions, self.policy_mean(observations), self.log_std,
+                                 **self.distribution_bounds)
+
+
+class ActorCritic(GaussianActor):
+    """Shared hidden trunk by default, with distinct linear policy/value heads.
+
+    Inputs are already-preprocessed [B, O], with explicit [B, S] critic_states
+    when configured. sample_policy() uses only local observations. Values are in
+    critic coordinates; normalization belongs to the learner. No recurrent cache.
+    Move the model to its final device/dtype BEFORE constructing the learner.
+    """
+
+    def __init__(self, config: NetworkConfig | None = None):
+        # Retain historical layer construction order and RNG consumption.
+        nn.Module.__init__(self)
+        self.config = config or NetworkConfig()
+        c = self.config
+        critic_dim = c.critic_observation_dim or c.observation_dim
+        critic_widths = c.hidden_sizes if c.critic_hidden_sizes is None else c.critic_hidden_sizes
+        self.policy_trunk = dense_trunk(c.observation_dim, c.hidden_sizes, c.activation)
+        self.value_trunk = None if c.shared else dense_trunk(critic_dim, critic_widths, c.activation)
+        width = c.hidden_sizes[-1] if c.hidden_sizes else c.observation_dim
+        self.policy_head = nn.Linear(width, c.action_dim)
+        self.value_head = nn.Linear(critic_widths[-1] if critic_widths else critic_dim, 1)
+        self.log_std = nn.Parameter(torch.full((c.action_dim,), float(c.initial_log_std)),
+                                    requires_grad=c.trainable_log_std)
 
     def predict_values(self, inputs: torch.Tensor) -> torch.Tensor:
         """Critic-only evaluation on local PPO observations or centralized states."""
@@ -142,26 +170,12 @@ class ActorCritic(nn.Module):
         return NetworkOutput(self.policy_head(features), self.log_std,
                              self.value_head(critic_features).squeeze(-1))
 
-    @property
-    def distribution_bounds(self) -> dict[str, float]:
-        return {"min_log_std": self.config.min_log_std, "max_log_std": self.config.max_log_std}
-
     @torch.no_grad()
     def act(self, observations: torch.Tensor, *, deterministic: bool = False,
             critic_states: torch.Tensor | None = None) -> PolicyStep:
         mean, log_std, values = self(observations, critic_states=critic_states)
         actions = sample_actions(mean, log_std, deterministic=deterministic, **self.distribution_bounds)
         return PolicyStep(actions, gaussian_log_prob(actions, mean, log_std, **self.distribution_bounds), values)
-
-    @torch.no_grad()
-    def sample_policy(self, observations: torch.Tensor, *, deterministic: bool = False) -> PolicySample:
-        mean = self.policy_mean(observations)
-        actions = sample_actions(mean, self.log_std, deterministic=deterministic, **self.distribution_bounds)
-        return PolicySample(actions, gaussian_log_prob(actions, mean, self.log_std, **self.distribution_bounds))
-
-    def policy_log_probs(self, observations: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
-        return gaussian_log_prob(actions, self.policy_mean(observations), self.log_std,
-                                 **self.distribution_bounds)
 
     def evaluate_actions(self, observations: torch.Tensor, actions: torch.Tensor, *,
                          critic_states: torch.Tensor | None = None) -> ActionEvaluation:

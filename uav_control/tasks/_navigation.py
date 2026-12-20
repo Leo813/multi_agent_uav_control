@@ -5,6 +5,8 @@ import math
 
 import torch
 
+from . import _comparison
+
 
 def _validate_numbers(config, section):
     for field in fields(config):
@@ -93,6 +95,8 @@ def advance(task, timeout):
     task.goal_distance = torch.linalg.vector_norm(task._desired_pos_w - position, dim=1)
     task.check = task.goal_distance < task.cfg.goal.radius
     task.check_count = torch.where(task.check, task.check_count + 1, 0)
+    if getattr(task.cfg, "comparison_controller", None):
+        _comparison.advance_hold(task)
     threshold = task.check_count == task.hover_steps
 
     reasons = task.actuators.failure_reasons(position[:, 2])
@@ -133,9 +137,12 @@ def components(task):
         "distance_to_goal": mapped * cfg.distance_reward_scale * dt,
         "encouraging": cfg.progress * (previous - distance) if refined else cfg.progress * (previous - distance) * dt,
         "thrust_smoothing": cfg.thrust_smoothing * (task._thrust[:, 0, 2] - task.last_thrust).square() * dt,
-        "moment_smoothing": cfg.moment_smoothing * (task._moment[:, 0] - task.last_moment).square().sum(dim=1) * dt,
-        "goal": task.bonus,
     })
+    if getattr(task.cfg, "comparison_controller", None):
+        terms.update(_comparison.smooth(task))
+    else:
+        terms["moment_smoothing"] = cfg.moment_smoothing * (task._moment[:, 0] - task.last_moment).square().sum(dim=1) * dt
+    terms["goal"] = task.bonus
     if refined:
         terms["time_penalty"] = torch.full_like(distance, cfg.time_penalty * dt)
         terms["failure_penalty"] = task.physical_failure * cfg.failure_penalty
@@ -145,7 +152,9 @@ def components(task):
     return terms
 
 
-def split_rewards(terms):
+def split_rewards(terms, controller=None):
+    if controller:
+        return _comparison.route(terms, controller)
     shared = {key: terms[key] for key in ("distance_to_goal", "encouraging")}
     half = terms["goal"] * 0.5
     translation = {"lin_vel": terms["lin_vel"]}

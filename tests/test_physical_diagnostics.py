@@ -21,7 +21,7 @@ from uav_control.isaaclab_adapters import IsaacLabMARLAdapter, IsaacLabSARLAdapt
 from uav_control.run_outputs import RunOutputs
 from uav_control.training import Trainer
 from uav_control.tasks._actuation import Actuators, ControlLimits
-from uav_control.tasks import _navigation
+from uav_control.tasks import _comparison, _navigation
 
 
 def test_entropy_is_per_coordinate_even_when_regularization_is_off():
@@ -59,7 +59,7 @@ class ScriptedTask(NativeStandIn):
         self.M = mixer.M
         tree = ast.parse((TASK_DIR / f"quadcopter_{task}.py").read_text(encoding="utf-8"))
         method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_get_rewards")
-        namespace = {"torch": torch, "_navigation": _navigation}
+        namespace = {"torch": torch, "_navigation": _navigation, "_comparison": _comparison}
         exec(compile(ast.Module(body=[method], type_ignores=[]), "<native rewards>", "exec"), namespace)
         self.rewards = namespace["_get_rewards"]
         self.cfg = SimpleNamespace(state_space=-1, possible_agents=self.possible_agents,
