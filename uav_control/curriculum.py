@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 
+from . import _recovery
 from ._curriculum_runs import checkpoint, child, digest, evaluation_id, read
 from .controllers import HOLD_RADIUS, PRESET
 from .experiment import _object, resolve
@@ -46,10 +47,12 @@ def _gate(gate):
 
 def resolve_curriculum(document, starting=None):
     """Validate every training and evaluation configuration before starting Kit."""
-    _fields(document, "curriculum", "name task mode common stages", "moving_window")
+    _fields(document, "curriculum", "name task mode common stages", "moving_window retrospective")
     name = _name(document["name"])
     task, mode = document["task"], document["mode"]
     paired = mode == "strict_pair"
+    if "retrospective" in document and (document["retrospective"] != "v1" or not paired):
+        raise ValueError("retrospective v1 requires strict_pair")
     if mode not in ("fixed", "hybrid", "strict_pair"):
         raise ValueError("mode must be fixed, hybrid or strict_pair")
     if not isinstance(document["stages"], list) or not document["stages"]:
@@ -135,6 +138,8 @@ def resolve_curriculum(document, starting=None):
         stages.append(dict(stage, min_transitions=minimum, train=train, evaluate=evaluation, interval=interval))
     plan = dict(name=name, task=task, mode=mode, stages=stages, initial=initial, transitions_per_update=stride,
                 moving_window=_integer(document.get("moving_window", 10), "moving_window"))
+    if "retrospective" in document:
+        plan["retrospective"] = _recovery.settings(plan)
     return json.loads(json.dumps(plan, allow_nan=False))
 
 
@@ -183,6 +188,13 @@ def paired_decision(stage, local, limit, checkpoint_hash, results):
     return ("budget_exhausted" if local == limit else "continue"), "strict pair missed", 0
 
 
+def _pair_rank(results):
+    if all(r["episodes"] >= 64 for r in results):
+        return [min(r["successes"] / r["episodes"] for r in results), -max(r["raw_fraction"] for r in results),
+                -max(r["angular"] if r["angular"] is not None else 1e30 for r in results),
+                min(r["system"] for r in results)]
+
+
 def _strict_pair(root, state, current, stage, limit):
     results = current.setdefault("seeds", [])
     parent = current["train"]
@@ -206,10 +218,8 @@ def _strict_pair(root, state, current, stage, limit):
         state["evaluation_seconds"] += result["seconds"]
         atomic_json(root / "state.json", state)
     outcome = paired_decision(stage, state["stage_transitions"], limit, state["sha256"], results)
-    if all(r["episodes"] >= 64 for r in results):
-        rank = [min(r["successes"] / r["episodes"] for r in results), -max(r["raw_fraction"] for r in results),
-                -max(r["angular"] if r["angular"] is not None else 1e30 for r in results),
-                min(r["system"] for r in results)]
+    rank = _pair_rank(results)
+    if rank:
         best = state.setdefault("best", {})
         if stage["id"] not in best or rank > best[stage["id"]]["rank"]:
             best[stage["id"]] = dict(rank=rank, checkpoint=parent["checkpoint"], sha256=parent["sha256"],
@@ -219,6 +229,10 @@ def _strict_pair(root, state, current, stage, limit):
 
 
 def _block(root, plan, state):
+    if "retrospective" in plan:
+        _recovery.advance(root, plan, state, paired_decision, _pair_rank)
+        atomic_json(root / "state.json", state)
+        return
     index = state["stage_index"]
     stage = plan["stages"][index]
     blocks = state["blocks"]
@@ -260,13 +274,19 @@ def _block(root, plan, state):
 
 def curves(root, state, window, *, filename="curves.csv"):
     """Regenerate a derived CSV from immutable child JSONL, never from simulator data."""
+    recovery = "spent_transitions" in state
+    if recovery:
+        _recovery.evaluations(root, state, "evaluations.csv" if filename == "curves.csv" else "snapshot-evaluations.csv")
     previous = None
     with (root / filename).open("w", newline="", encoding="utf-8") as stream:
         for block in state["blocks"]:
-            if block["stage"] != previous:
+            stage_start = block["stage"] != previous
+            if stage_start:
                 recent = deque(maxlen=window)
                 previous = block["stage"]
             training = block["train"]
+            if recovery and digest(Path(training["run"]) / "metrics.jsonl") != training["metrics_sha256"]:
+                raise ValueError("Changed curve metrics")
             offset = training["progress"]["transitions"] - block["stage_transitions"]
             with (Path(training["run"]) / "metrics.jsonl").open(encoding="utf-8") as metrics:
                 for line in metrics:
@@ -275,11 +295,21 @@ def curves(root, state, window, *, filename="curves.csv"):
                     values = dict(system=d.get("physical/system_reward/episode_return_mean"))
                     values.update({a: m["mean_reward"] for a, m in row["rollout"].items()})
                     count = d["physical/completed_episodes"]
+                    if recovery and count:
+                        values["system"] = d["physical/system_reward/episode_return_sum"] / count
                     recent.append((count, values))
                     total = sum(n for n, _ in recent)
                     result = dict(stage=previous, **progress, stage_transitions=progress["transitions"] - offset,
                                   episodes=count, window_episodes=total, occupancy=d["physical/navigation/occupancy_fraction"],
                                   distance=d["physical/navigation/distance_mean"])
+                    if recovery:
+                        selected = block.get("selected")
+                        result.update(block=block["number"], stage_start=stage_start,
+                                      spent_transitions=block["spent_transitions"] - training["progress"]["transitions"]
+                                      + progress["transitions"],
+                                      discarded=progress["transitions"] > selected["progress"]["transitions"]
+                                      if selected else None)
+                        stage_start = False
                     for key, value in values.items():
                         result[key + "_return"] = value
                         result[key + "_moving"] = sum(n * v[key] for n, v in recent if n) / total if total else None
@@ -311,6 +341,15 @@ def _exclusive(root):
         yield
 
 
+def _initial(plan, starting=None):
+    sha = digest(starting) if starting else None
+    return dict(status="running", starting=starting, starting_sha256=sha,
+                checkpoint=starting, sha256=sha,
+                stage_index=0, stage_transitions=0, streak=0, progress=plan["initial"], blocks=[],
+                limits=[s["max_transitions"] for s in plan["stages"]], extensions=[],
+                evaluation_transitions=0, training_seconds=0., evaluation_seconds=0.)
+
+
 def _resume(root, document, extend_to):
     if read(root / "curriculum.json") != document:
         raise ValueError("Curriculum configuration changed")
@@ -322,6 +361,10 @@ def _resume(root, document, extend_to):
         raise ValueError("Resolved curriculum changed")
     if state["checkpoint"] and digest(state["checkpoint"]) != state["sha256"]:
         raise ValueError("Recorded checkpoint changed")
+    if "retrospective" in plan:
+        if extend_to is not None:
+            raise ValueError("Retrospective v1 uses fixed stage ceilings")
+        _recovery.revalidate(root, plan, state, _initial(plan), paired_decision, _pair_rank)
     if extend_to is not None:
         index = state["stage_index"]
         if state["status"] != "budget_exhausted":
@@ -348,11 +391,9 @@ def run(config, root, *, resume=False, starting=None, extend_to=None):
         if starting is not None:
             starting = str(Path(starting).expanduser().resolve())
         plan = resolve_curriculum(document, starting)
-        sha = digest(starting) if starting else None
-        state = dict(status="running", starting=starting, starting_sha256=sha, checkpoint=starting, sha256=sha,
-                     stage_index=0, stage_transitions=0, streak=0, progress=plan["initial"], blocks=[],
-                     limits=[s["max_transitions"] for s in plan["stages"]], extensions=[],
-                     evaluation_transitions=0, training_seconds=0., evaluation_seconds=0.)
+        state = _initial(plan, starting)
+        if "retrospective" in plan:
+            _recovery.initialize(state, plan)
         root.mkdir(parents=True)
     with _exclusive(root):
         if resume:
@@ -373,6 +414,9 @@ def run(config, root, *, resume=False, starting=None, extend_to=None):
                 if state["status"] == "running":
                     state.update(status="interrupted" if isinstance(error, KeyboardInterrupt) else "failed",
                                  error=f"{type(error).__name__}: {error}")
+                    if "retrospective" in plan:
+                        state["interruptions"].append(dict(event=state["events"], phase=state["phase"],
+                                                           error=state["error"]))
                     atomic_json(root / "state.json", state)
                 raise
         curves(root, state, plan["moving_window"])
@@ -380,6 +424,10 @@ def run(config, root, *, resume=False, starting=None, extend_to=None):
         summary.update(name=plan["name"], task=plan["task"], mode=plan["mode"], blocks=len(state["blocks"]),
                        stage_totals={b["stage"]: b["stage_transitions"] for b in state["blocks"]},
                        last_decision=state["blocks"][-1]["reason"])
+        if "retrospective" in plan:
+            summary["flights"] = [dict(block=b["number"], stage=b["stage"], discarded=b["discarded_transitions"],
+                                       **{k: b["train"][k] for k in ("starts", "completed", "unfinished")})
+                                  for b in state["blocks"]]
         atomic_json(root / "summary.json", summary)
         return summary
 
@@ -399,8 +447,13 @@ def main(argv=None):
                 parser.error("--curves-only cannot launch or resume training")
             if read(args.config) != read(args.run_dir / "curriculum.json"):
                 parser.error("Curriculum configuration changed")
-            curves(args.run_dir, read(args.run_dir / "state.json"),
-                   read(args.run_dir / "resolved.json")["moving_window"], filename="snapshot.csv")
+            state = read(args.run_dir / "state.json")
+            plan = read(args.run_dir / "resolved.json")
+            if "retrospective" in plan or "retrospective" in read(args.config):
+                if plan != resolve_curriculum(read(args.config)):
+                    raise ValueError("Resolved curriculum changed")
+                _recovery.revalidate(args.run_dir.resolve(), plan, state, _initial(plan), paired_decision, _pair_rank)
+            curves(args.run_dir, state, plan["moving_window"], filename="snapshot.csv")
             return
         result = run(args.config, args.run_dir, resume=args.resume, starting=args.checkpoint, extend_to=args.extend_to)
     except (ValueError, OSError, RuntimeError, TypeError, KeyError) as error:

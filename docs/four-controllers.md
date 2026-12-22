@@ -153,6 +153,84 @@ evaluation only. It scores 0.25 m for 150 steps and can continue after a
 0.40 m hold. The actor still sees the 0.40 m hold fraction. Precision never
 controls progression. The example uses Stage 1 conditions.
 
+## Retrospective recovery
+
+Stage 8F.6 adds the optional top-level field `"retrospective": "v1"` to
+`strict_pair` with `comparison-v1`. Omission preserves the original plan and
+resume identity. V1 fixes the four stage distributions above and requires
+the preset learners, fresh seed 0, 512 rows and zero initial age. It keeps
+zero observation noise and the 0.40 m criterion for both strict pairs.
+To generate the four input plans and validated resolved copies in a **new**
+directory, use Windows CMD at the repository root. This command only writes JSON.
+
+```bat
+set "PY=C:\Users\USER\anaconda3\envs\env_isaaclab23\python.exe"
+"%PY%" -B -m dev.recovery_plans outputs\r6plans
+```
+
+The `inputs` files are curriculum inputs. The `resolved` files record effective
+settings for inspection. Each training child runs one uninterrupted 786,432
+transition block (1,536 control steps per row). SARL runs 64 updates and
+saves every 16. Each MARL variant runs 96 updates and saves every 24.
+The ordinary periodic writer uses cumulative learner updates. Resolve the
+three candidates inside that child at offsets 196,608, 393,216 and 589,824
+from its actual parent. Only `final.pt` represents the block endpoint.
+
+1. Verify the training metrics, three candidates and final. Evaluate the
+   final on both strict seeds. A pass advances immediately with the final.
+2. After a valid miss, consider only those three candidates. Use the last
+   245,760 training transitions through each save, inclusive (20 SARL or 30
+   MARL updates). The first quarter needs the preceding same-stage block.
+   Clear history on stage change. Empty updates occupy a slot. Divide total
+   system episode return and successes by all completions, including failures
+   and timeouts. Split at the update midpoint for completion-weighted half means.
+3. Require at least 256 completions. Rule A requires mean ≥170, success ≥90%,
+   ≥128 completions per half and a half-mean gap ≤10. Rule B accepts ≥95%
+   success regardless of the mean or half counts. Thresholds are inclusive.
+   Rank eligible saves by success fraction, then mean return, then later update.
+   Recent rollouts may lag the saved policy. This ranking only selects a test.
+4. Persist the evidence and choice. Evaluate at most one candidate, using
+   the same two independent strict seed gates as the final, even at a stage
+   cap. On a pass, retain that learner for the next stage or as the Stage 4
+   result. Otherwise retain the final and continue until the stage cap.
+   Reusing seeds for development selection cannot establish independent
+   generalization. No precision or historical policy evaluation is involved.
+
+The ceilings are 10/10/10/20 blocks, preserving 7,864,320 training transitions
+per initial stage and 15,728,640 for Stage 4. No automatic extension occurs.
+Per controller the maxima are 39,321,600 training and 12,800,000 evaluation
+transitions in 250 child launches. Across four controllers the ceilings are
+157,286,400 and 51,200,000 transitions respectively. These are planning limits.
+No native execution is authorized by generating these plans.
+
+### Accounting and interruption
+
+`spent_transitions` charges every completed block once to its stage and run.
+`progress` follows the retained v3 checkpoint with its own optimizer, LR,
+normalizer and RNG state. Native continuation starts fresh episodes. A 75%
+recovery from zero spends 786,432 and retains 589,824. The next full block
+with a passing final reaches 1,572,864 spent and 1,376,256 retained. Evaluation
+costs 256,000 then 128,000. Discarded experience is never refunded.
+
+The single-writer scheduler commits each phase atomically. Final and fallback
+receipts use separate per-block `e0/e1` and `f0/f1` directories. Resume with
+the original plan and directory. A read-only replay rechecks the saved
+requests, parent identities, checkpoint counters, hashes, metrics, per-seed
+receipts, selection and totals before dispatch. A successful uncommitted
+child is verified and reused. Missing committed evidence, ambiguous attempts,
+applied motor violations and invalid results stop the run for inspection.
+No alternative checkpoint can bypass a verification error.
+
+`state.json` keeps each parent, both roles, selection evidence, decision,
+discarded tail and interruption history. `summary.json` distinguishes the
+per-stage `best`, `last` and `selected` checkpoints, flight totals and
+evaluation time and cost by role. Plot `curves.csv` against `spent_transitions`.
+Its `transitions` column is true learner progress, which may repeat. Stage
+starts and discarded updates are marked. `evaluations.csv` identifies the
+policy and seed, policy position, decision position, outcomes, interventions
+and in-goal motion. The existing `--curves-only` option writes `snapshot.csv`
+and `snapshot-evaluations.csv` for enabled runs without dispatching children.
+
 ## Diagnostics
 
 With physical diagnostics enabled, `approach/` summarizes completed episodes
@@ -178,7 +256,7 @@ The commands use tensor fixtures, mocked native interfaces and synthetic receipt
 
 ```bat
 set "PY=C:\Users\USER\anaconda3\envs\env_isaaclab23\python.exe"
-"%PY%" -B -m pytest -q tests/test_comparison.py tests/test_comparison_task.py tests/test_comparison_workflow.py --tb=short
+"%PY%" -B -m pytest -q tests/test_comparison_workflow.py tests/test_curriculum.py tests/test_comparison.py tests/test_comparison_task.py tests/test_recovery.py --tb=short
 "%PY%" -B -m pytest -q --tb=short
 git diff --check
 git status --short --branch -uall
