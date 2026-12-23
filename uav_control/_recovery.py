@@ -15,15 +15,21 @@ def settings(plan):
     """V1 fixes the experiment, including the update cadence of the global periodic writer."""
     single = plan["task"] == "SARL"
     interval, window = (16, 20) if single else (24, 30)
+    rows = plan["stages"][0]["train"]["runtime"]["num_envs"]
+    stride = plan["transitions_per_update"]
+    if rows not in (512, 1024) or stride != rows * (24 if single else 16):
+        raise ValueError("Retrospective v1 requires 512 or 1024 rows and the preset horizon")
+    quarter = stride * interval
+    block = quarter * 4
     baseline = resolve(plan["task"], {"preset": PRESET})
     distributions = [((0, 1), (1, 1), 0), ((1, 2), (.5, 1.5), 0),
                      ((1, 2), (.5, 1.5), .5), ((0, 3), (.5, 2), 1.5)]
     for i, (stage, (radius, height, wind)) in enumerate(zip(plan["stages"], distributions)):
         cfg = stage["train"]
         rt = cfg["runtime"]
-        if (rt["seed"] != 0 or rt["num_envs"] != 512 or rt["randomize_initial_age"]
+        if (rt["seed"] != 0 or rt["num_envs"] != rows or rt["randomize_initial_age"]
                 or rt["checkpoint_interval"] != interval or rt["updates"] != interval * 4
-                or stage["block_transitions"] != 786432 or stage["max_transitions"] != 786432 * (20 if i == 3 else 10)
+                or stage["block_transitions"] != block or stage["max_transitions"] != block * (20 if i == 3 else 10)
                 or plan["moving_window"] != window
                 or any(cfg[k] != baseline[k] for k in ("networks", "learners", "goal", "rewards", "control"))):
             raise ValueError("Incompatible retrospective v1 schedule or learning settings")
@@ -33,8 +39,8 @@ def settings(plan):
             air.update(mode="constant", assignment="random_direction", speed_range=(0, wind))
         if cfg["scenario"] != scenario or cfg["wind"] != air:
             raise ValueError("Incompatible retrospective v1 stage distribution")
-    return dict(version="v1", window_updates=window, window_transitions=245760,
-                offsets=[196608, 393216, 589824], minimum_episodes=256, minimum_per_half=128,
+    return dict(version="v1", window_updates=window, window_transitions=window * stride,
+                offsets=[quarter * i for i in (1, 2, 3)], minimum_episodes=256, minimum_per_half=128,
                 minimum_mean=170, maximum_half_gap=10, success_percent=90, alternative_percent=95,
                 ranking=["success_fraction", "system_mean", "update"], max_fallbacks=1)
 
