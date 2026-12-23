@@ -158,7 +158,7 @@ controls progression. The example uses Stage 1 conditions.
 Stage 8F.6 adds the optional top-level field `"retrospective": "v1"` to
 `strict_pair` with `comparison-v1`. Omission preserves the original plan and
 resume identity. V1 fixes the four stage distributions above and requires
-the preset learners, fresh seed 0, 512 rows and zero initial age. It keeps
+the preset learners, fresh seed 0, 512 rows by default and zero initial age. It keeps
 zero observation noise and the 0.40 m criterion for both strict pairs.
 To generate the four input plans and validated resolved copies in a **new**
 directory, use Windows CMD at the repository root. This command only writes JSON.
@@ -169,7 +169,7 @@ set "PY=C:\Users\USER\anaconda3\envs\env_isaaclab23\python.exe"
 ```
 
 The `inputs` files are curriculum inputs. The `resolved` files record effective
-settings for inspection. Each training child runs one uninterrupted 786,432
+settings for inspection. By default each training child runs one uninterrupted 786,432
 transition block (1,536 control steps per row). SARL runs 64 updates and
 saves every 16. Each MARL variant runs 96 updates and saves every 24.
 The ordinary periodic writer uses cumulative learner updates. Resolve the
@@ -179,7 +179,7 @@ from its actual parent. Only `final.pt` represents the block endpoint.
 1. Verify the training metrics, three candidates and final. Evaluate the
    final on both strict seeds. A pass advances immediately with the final.
 2. After a valid miss, consider only those three candidates. Use the last
-   245,760 training transitions through each save, inclusive (20 SARL or 30
+   245,760 training transitions at 512 rows through each save, inclusive (20 SARL or 30
    MARL updates). The first quarter needs the preceding same-stage block.
    Clear history on stage change. Empty updates occupy a slot. Divide total
    system episode return and successes by all completions, including failures
@@ -202,6 +202,31 @@ Per controller the maxima are 39,321,600 training and 12,800,000 evaluation
 transitions in 250 child launches. Across four controllers the ceilings are
 157,286,400 and 51,200,000 transitions respectively. These are planning limits.
 No native execution is authorized by generating these plans.
+
+### Stage 8F.7 schedule
+
+The optional 1,024-row schedule keeps 1,536 steps per row (30.72 s across
+resets), the 20 s timeout, the same update counts, save intervals, moving
+window in updates and 10/10/10/20 block caps. Generate both sets with the
+first-stage review boundary already included in each resolved plan.
+
+```bat
+"%PY%" -B -m dev.recovery_plans outputs\87\p1 --num-envs 1024 --pause-after-first
+"%PY%" -B -m dev.recovery_plans outputs\87\p5 --pause-after-first
+```
+
+| Training rows | SARL / MARL stride | Block | Candidate offsets | Window | Caps per stage 1–3 / stage 4 |
+|---|---|---:|---|---:|---|
+| 512 | 12,288 / 8,192 | 786,432 | 196,608 / 393,216 / 589,824 | 245,760 | 7,864,320 / 15,728,640 |
+| 1,024 | 24,576 / 16,384 | 1,572,864 | 393,216 / 786,432 / 1,179,648 | 491,520 | 15,728,640 / 31,457,280 |
+
+Rollout and minibatch sizes double. At 1,024 rows the training ceiling is
+78,643,200 transitions per controller, 314,572,800 across four. Both strict
+seeds still use 64 × 1,000 each. Evaluation and launch ceilings are unchanged.
+Use the input JSON and a separate fresh run directory for each controller.
+After all four have attempted Stage 1, resume each verified paused run using
+its original input and directory. Never change sizes on resume. A diagnosed
+capacity fallback requires a fresh 512-row run and separate accounting.
 
 ### Accounting and interruption
 
