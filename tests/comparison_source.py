@@ -1,4 +1,4 @@
-"""Reverse only the exact comparison-v1 task changes before historical fingerprint checks."""
+"""Reverse only exact comparison-v1 and marl-a-v2 edits before historical fingerprint checks."""
 
 
 def restore_comparison(source, task):
@@ -19,7 +19,7 @@ def restore_comparison(source, task):
         _comparison.advance_hold(task)
 ''')
         restore('''    })
-    if getattr(task.cfg, "comparison_controller", None):
+    if _comparison.uses_command_history(task.cfg):
         terms.update(_comparison.smooth(task))
     else:
         terms["moment_smoothing"] = cfg.moment_smoothing * (task._moment[:, 0] - task.last_moment).square().sum(dim=1) * dt
@@ -35,7 +35,15 @@ def restore_comparison(source, task):
     else:
         restore("from . import _comparison, _episode, _navigation", "from . import _episode, _navigation")
         restore("    comparison_controller: str | None = None\n")
-        restore('''        if getattr(self.cfg, "comparison_controller", None):
+        if task == "MARL":
+            restore('''    # Stage 8F.8 uses normalized command penalties with the original local observations.
+    revised_a: bool = False
+''')
+            restore('''        if _comparison.uses_command_history(self.cfg):
+            _comparison.reset(self, env_ids)
+''')
+        else:
+            restore('''        if getattr(self.cfg, "comparison_controller", None):
             _comparison.reset(self, env_ids)
 ''')
         restore('''        if getattr(self.cfg, "comparison_controller", None):
@@ -61,7 +69,7 @@ def restore_comparison(source, task):
 ''', '''            self._physical_diagnostics.measure(self, terms, {
                 "Translation": (rewards1, reward1), "Yaw": (rewards2, reward2)})
 ''')
-            restore('''        if getattr(self.cfg, "comparison_controller", None):
+            restore('''        if _comparison.uses_command_history(self.cfg):
             moment, self.actuators.gyro, command = decoupled_moments(
                 translation, yaw, rotation, self._robot.data.root_com_ang_vel_b, limits, return_command=True)
             _comparison.record_command(self, command)
@@ -72,10 +80,13 @@ def restore_comparison(source, task):
             translation, yaw, rotation, self._robot.data.root_com_ang_vel_b, limits)
 ''')
             restore('''    def _get_states(self):
+        if getattr(self.cfg, "revised_a", False):
+            return torch.cat((self.obs_dict["Translation"], self.obs_dict["Yaw"]), dim=1)
         return _comparison.timed_state(self.obs_dict, self.episode_length_buf, self.max_episode_length)
 
 ''')
-            restore('        controller = getattr(self.cfg, "comparison_controller", None)\n')
+            restore('        controller = "MARL" if getattr(self.cfg, "revised_a", False) else '
+                    'getattr(self.cfg, "comparison_controller", None)\n')
             restore('_navigation.split_rewards(terms, controller)', '_navigation.split_rewards(terms)')
             restore('reward1.clone() if controller == _comparison.TEAM else ')
     return source

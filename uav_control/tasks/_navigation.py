@@ -138,7 +138,7 @@ def components(task):
         "encouraging": cfg.progress * (previous - distance) if refined else cfg.progress * (previous - distance) * dt,
         "thrust_smoothing": cfg.thrust_smoothing * (task._thrust[:, 0, 2] - task.last_thrust).square() * dt,
     })
-    if getattr(task.cfg, "comparison_controller", None):
+    if _comparison.uses_command_history(task.cfg):
         terms.update(_comparison.smooth(task))
     else:
         terms["moment_smoothing"] = cfg.moment_smoothing * (task._moment[:, 0] - task.last_moment).square().sum(dim=1) * dt

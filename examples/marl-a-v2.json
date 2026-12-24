@@ -1,0 +1,5 @@
+{
+  "task": "MARL",
+  "preset": "marl-a-v2",
+  "runtime": {"num_envs": 512, "headless": true, "physical_diagnostics": true}
+}

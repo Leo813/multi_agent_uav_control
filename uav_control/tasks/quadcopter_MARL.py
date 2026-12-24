@@ -75,6 +75,8 @@ class QuadcopterEnvCfgMARL(DirectMARLEnvCfg):
     debug_vis = True
     randomize_initial_age: bool = False
     comparison_controller: str | None = None
+    # Stage 8F.8 uses normalized command penalties with the original local observations.
+    revised_a: bool = False
     legacy_telemetry_dir: str | None = None  # Opt-in output; no telemetry during normal training.
 
     ui_window_class_type = QuadcopterEnvWindowMARL
@@ -295,7 +297,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         yaw = actions["Yaw"].clamp(-1.0, 1.0)
         collective = translation[:, 0]
         rotation = matrix_from_quat(self._robot.data.root_link_quat_w)
-        if getattr(self.cfg, "comparison_controller", None):
+        if _comparison.uses_command_history(self.cfg):
             moment, self.actuators.gyro, command = decoupled_moments(
                 translation, yaw, rotation, self._robot.data.root_com_ang_vel_b, limits, return_command=True)
             _comparison.record_command(self, command)
@@ -422,11 +424,13 @@ class QuadcopterEnvMARL(DirectMARLEnv):
         return observations
 
     def _get_states(self):
+        if getattr(self.cfg, "revised_a", False):
+            return torch.cat((self.obs_dict["Translation"], self.obs_dict["Yaw"]), dim=1)
         return _comparison.timed_state(self.obs_dict, self.episode_length_buf, self.max_episode_length)
 
     def _get_rewards(self) -> dict[str, torch.Tensor]:
         terms = _navigation.components(self)
-        controller = getattr(self.cfg, "comparison_controller", None)
+        controller = "MARL" if getattr(self.cfg, "revised_a", False) else getattr(self.cfg, "comparison_controller", None)
         rewards1, rewards2 = _navigation.split_rewards(terms, controller)
         reward1 = torch.sum(torch.stack(list(rewards1.values())), dim=0)
         reward2 = reward1.clone() if controller == _comparison.TEAM else torch.sum(torch.stack(list(rewards2.values())), dim=0)
@@ -474,7 +478,7 @@ class QuadcopterEnvMARL(DirectMARLEnv):
 
         self.check[env_ids] = False
         self.check_count[env_ids] = 0
-        if getattr(self.cfg, "comparison_controller", None):
+        if _comparison.uses_command_history(self.cfg):
             _comparison.reset(self, env_ids)
         self.bonus[env_ids] = 0.0
         self.actuators.reset(env_ids)

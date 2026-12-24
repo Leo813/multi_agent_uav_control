@@ -201,3 +201,22 @@ class MAPPOLearner:
     def update(self, buffer: MultiAgentRolloutBuffer, *, generator: torch.Generator | None = None
                ) -> dict[str, UpdateDiagnostics]:
         return self.optimize(self.prepare_batch(buffer), generator=generator)
+
+
+class RevisedALearner(MAPPOLearner):
+    """Fixed Stage 8F.8 architecture with the original joint optimizer per agent."""
+
+    def __init__(self, experiment, device, dtype=torch.float32):
+        from .controllers import REVISED_A
+        from .experiment import resolve
+
+        if experiment.get("preset") != REVISED_A:
+            raise ValueError("Revised A requires marl-a-v2")
+        settings = resolve("MARL", experiment)
+        self.task = "MARL"
+        self.contract = settings["contract"]
+        self.control = {k: v for k, v in settings["control"].items() if k != "request_violation_mode"}
+        self.rewards = settings["rewards"]
+        models = {a: ActorCritic(NetworkConfig(**c)).to(device=device, dtype=dtype)
+                  for a, c in settings["networks"].items()}
+        super().__init__(models, {a: MAPPOConfig(**c) for a, c in settings["learners"].items()})

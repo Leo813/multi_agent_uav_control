@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from time import perf_counter
 
-from .controllers import CONTROLLERS, PRESET, PRECISION_RADIUS, physical_task
+from .controllers import CONTROLLERS, PRESET, REVISED_A, PRECISION_RADIUS, physical_task
 
 
 class ExperimentParser(argparse.ArgumentParser):
@@ -22,7 +22,7 @@ class ExperimentParser(argparse.ArgumentParser):
 def build_parser(app_launcher):
     parser = ExperimentParser(description="Independent UAV PPO/MAPPO with Isaac Lab 2.2.1", allow_abbrev=False)
     parser.add_argument("--task", choices=CONTROLLERS)
-    parser.add_argument("--preset", choices=(PRESET,))
+    parser.add_argument("--preset", choices=(PRESET, REVISED_A))
     parser.add_argument("--mode", choices=("train", "evaluate"), default="train")
     parser.add_argument("--num_envs", type=int, default=None, help="Override original task environment count")
     parser.add_argument("--updates", type=int, default=10, help="Additional complete learner updates")
@@ -80,6 +80,9 @@ def make_learner(task, device, experiment=None):
     if experiment.get("preset") == PRESET:
         from .comparison import ComparisonLearner
         return ComparisonLearner(resolve(task, experiment), device)
+    if experiment.get("preset") == REVISED_A:
+        from .mappo import RevisedALearner
+        return RevisedALearner(experiment, device)
     models = {a: ActorCritic(NetworkConfig(**c)).to(device) for a, c in experiment["networks"].items()}
 
     if task == "SARL":
@@ -140,6 +143,11 @@ def prepare_experiment(args, loaded=None):
         validate_learner(args.task, loaded.learner)
     experiment = resolve(args.task, document, overrides,
                          configuration(loaded.learner) if loaded else None)
+    if experiment.get("preset") == REVISED_A:
+        mode = "strict" if args.mode == "evaluate" else "recovery"
+        if document.get("control", {}).get("request_violation_mode", mode) != mode:
+            raise ValueError(f"{REVISED_A} requires {mode} mode for {args.mode}")
+        experiment["control"]["request_violation_mode"] = mode
     if experiment.get("preset"):
         if args.mode == "train" and experiment["goal"]["radius"] == PRECISION_RADIUS:
             raise ValueError("Precision scoring is evaluation-only")
@@ -234,7 +242,9 @@ def _run(args):
     cfg.wind = WindConfig(**experiment["wind"])
     cfg.goal = GoalConfig(**experiment["goal"])
     cfg.rewards = RewardConfig(**experiment["rewards"])
-    if experiment.get("preset"):
+    if experiment.get("preset") == REVISED_A:
+        cfg.revised_a = True
+    elif experiment.get("preset") == PRESET:
         cfg.comparison_controller = args.task
         if args.task == "SARL":
             cfg.observation_space = 21
@@ -249,8 +259,10 @@ def _run(args):
     validate_learner(args.task, learner)
     experiment["runtime"]["num_envs"] = getattr(cfg.scene, "num_envs", args.num_envs)
     metadata_record = run_metadata(args, cfg, learner) if args.managed_outputs else {}
-    if experiment.get("preset"):
+    if experiment.get("preset") == PRESET:
         metadata_record["comparison"] = learner.contract
+    elif experiment.get("preset") == REVISED_A:
+        metadata_record["contract"] = learner.contract
     if loaded and loaded.legacy_import:
         metadata_record["legacy_kl_import"] = loaded.legacy_import
     with RunOutputs(experiment, metadata_record) as outputs:
