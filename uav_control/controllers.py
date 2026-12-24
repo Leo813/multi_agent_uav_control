@@ -1,6 +1,7 @@
 """Versioned controller contracts, independent of simulator imports."""
 
 PRESET = "comparison-v1"
+REVISED_A = "marl-a-v2"
 CONTROLLERS = ("SARL", "MARL", "MARL_1C1H", "MARL_1C2H")
 TEAM = "MARL_1C1H"
 DUAL = "MARL_1C2H"
@@ -30,6 +31,29 @@ def contract(controller):
                     controller, {a: [a] for a in features}))
 
 
+def revised_contract():
+    """Original local inputs and untimed centralized state, with distinct A semantics."""
+    spec = contract("MARL")
+    features = spec["features"]
+    features["Translation"] = features["Translation"][:-2]
+    features["Yaw"] = features["Yaw"][:-1]
+    spec.update(preset=REVISED_A, state=list(features), state_dim=41,
+                optimizer="joint-adam-per-agent", moment_reference="projected-before-gyro",
+                allocation={"Translation": ["navigation", "half_shared", "linear", "xy", "thrust", "moment_xy"],
+                            "Yaw": ["navigation", "half_shared", "z", "moment_z"]})
+    return spec
+
+
+def revised_defaults():
+    from .mappo import MAPPOConfig
+    from .networks import NetworkConfig
+
+    networks = {a: NetworkConfig(obs, act, (width, width), shared=False, initial_log_std=-1.,
+                                 critic_observation_dim=41, critic_hidden_sizes=(40, 24))
+                for a, obs, act, width in (("Translation", 25, 4, 44), ("Yaw", 16, 1, 36))}
+    return networks, {a: MAPPOConfig(gamma=.99, max_lr=.008, kl_early_stopping=True) for a in networks}
+
+
 def comparison_defaults(controller):
     from .networks import NetworkConfig
     from .ppo import PPOConfig
@@ -47,6 +71,8 @@ def comparison_defaults(controller):
 
 
 def validate_comparison(config):
+    if config.get("preset") != PRESET:
+        raise ValueError("Comparison learner requires comparison-v1")
     task = config["task"]
     networks, learners = comparison_defaults(task)
     for a, c in config["networks"].items():

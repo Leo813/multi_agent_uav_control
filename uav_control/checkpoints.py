@@ -12,8 +12,8 @@ import zipfile
 import torch
 
 from .comparison import ComparisonLearner
-from .controllers import PRESET
-from .mappo import AGENTS, MAPPOConfig, MAPPOLearner
+from .controllers import PRESET, REVISED_A
+from .mappo import AGENTS, MAPPOConfig, MAPPOLearner, RevisedALearner
 from .networks import ActorCritic, NetworkConfig
 from .ppo import PPOConfig, PPOLearner
 from .training import Progress, Trainer
@@ -21,6 +21,7 @@ from .training import Progress, Trainer
 
 FORMAT_VERSION = 2
 COMPARISON_VERSION = 3
+REVISED_A_VERSION = 4
 SEMANTICS = 'frozen-normalizers-population-variance-v1'
 
 
@@ -38,9 +39,9 @@ def _parts(learner):
 
 
 def configuration(learner):
-    if isinstance(learner, ComparisonLearner):
+    if isinstance(learner, (ComparisonLearner, RevisedALearner)):
         return dict(algorithm='ppo' if learner.task == 'SARL' else 'mappo',
-                    task=learner.task, preset=PRESET, contract=learner.contract,
+                    task=learner.task, preset=learner.contract["preset"], contract=learner.contract,
                     control=learner.control, rewards=learner.rewards,
                     dtype=str(learner.dtype), semantics=SEMANTICS,
                     networks={a: asdict(m.config) for a, m in learner.models.items()},
@@ -90,6 +91,8 @@ def save_checkpoint(path, trainer: Trainer, *, include_environment=False):
               for a, (m, o, _, scalers) in _parts(learner).items()}
     interaction = trainer.collector.state_dict() if include_environment else None
     version = COMPARISON_VERSION if isinstance(learner, ComparisonLearner) else FORMAT_VERSION
+    if isinstance(learner, RevisedALearner):
+        version = REVISED_A_VERSION
     payload = _data_only(dict(format_version=version, configuration=configuration(learner), agents=agents,
                              progress=asdict(trainer.progress), rng=_rng_state(), device=str(learner.device),
                              torch_version=str(torch.__version__),
@@ -100,7 +103,7 @@ def save_checkpoint(path, trainer: Trainer, *, include_environment=False):
         temporary = Path(file.name)
     try:
         torch.save(payload, temporary)  # Modern ZIP state dictionaries; no module instances.
-        if version == COMPARISON_VERSION:
+        if version in (COMPARISON_VERSION, REVISED_A_VERSION):
             # Publish only to a new path, even if a destination appeared during serialization.
             if os.name == "nt":
                 os.rename(temporary, destination)  # Windows rename fails on an existing file.
@@ -191,12 +194,12 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
     _keys(payload, ('format_version', 'configuration', 'agents', 'progress', 'rng', 'device',
                     'torch_version', 'interaction'), 'checkpoint')
     version = payload['format_version']
-    if type(version) is not int or version not in (1, FORMAT_VERSION, COMPARISON_VERSION):
+    if type(version) is not int or version not in (1, FORMAT_VERSION, COMPARISON_VERSION, REVISED_A_VERSION):
         raise ValueError("Unsupported checkpoint version")
     if enable_legacy_kl and (version != 1 or payload['interaction'] is not None):
         raise ValueError("KL import requires a version-1 checkpoint without an interaction snapshot")
     cfg = payload['configuration']
-    comparison = version == COMPARISON_VERSION
+    comparison = version in (COMPARISON_VERSION, REVISED_A_VERSION)
     extra = ('task', 'preset', 'contract', 'control', 'rewards') if comparison else ()
     _keys(cfg, ('algorithm', 'dtype', 'semantics', 'networks', 'learners', *extra), 'configuration')
     if cfg['algorithm'] not in ('ppo', 'mappo') or cfg['semantics'] != SEMANTICS:
@@ -231,9 +234,12 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
     with torch.random.fork_rng(devices=[]):
         if comparison:
             from .experiment import resolve
+            if cfg['preset'] != (REVISED_A if version == REVISED_A_VERSION else PRESET):
+                raise ValueError("Checkpoint version and preset disagree")
             document = {k: cfg[k] for k in ('preset', 'networks', 'learners', 'control', 'rewards')}
             experiment = resolve(cfg['task'], document)
-            learner = ComparisonLearner(experiment, device, dtype)
+            factory = RevisedALearner if version == REVISED_A_VERSION else ComparisonLearner
+            learner = factory(experiment, device, dtype)
             if configuration(learner) != cfg:
                 raise ValueError("Incompatible comparison checkpoint contract")
         else:

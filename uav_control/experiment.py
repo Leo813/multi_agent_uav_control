@@ -9,7 +9,8 @@ import json
 from pathlib import Path
 
 from .mappo import MAPPOConfig
-from .controllers import PRESET, TEAM, DUAL, comparison_defaults, validate_comparison
+from .controllers import (PRESET, REVISED_A, TEAM, DUAL, comparison_defaults, revised_contract,
+                          revised_defaults, validate_comparison)
 from .networks import NetworkConfig
 from .ppo import PPOConfig
 from .tasks._actuation import ControlLimits
@@ -18,7 +19,7 @@ from .tasks._scenario import ScenarioConfig
 from .tasks._wind import WindConfig
 
 
-SECTIONS = ("task", "preset", "runtime", "networks", "learners", "control", "scenario", "wind", "goal", "rewards")
+SECTIONS = ("task", "preset", "contract", "runtime", "networks", "learners", "control", "scenario", "wind", "goal", "rewards")
 
 
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
@@ -114,11 +115,21 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     validate_runtime(runtime)
     saved = checkpoint_configuration or {}
     preset = document.get("preset", saved.get("preset", PRESET if task in (TEAM, DUAL) else None))
-    if ("preset" in document or preset is not None or task in (TEAM, DUAL)) and preset != PRESET:
+    revised = preset == REVISED_A
+    if revised and task != "MARL":
+        raise ValueError("marl-a-v2 requires MARL")
+    if revised and checkpoint_configuration is not None and saved.get("contract") != revised_contract():
+        raise ValueError("Checkpoint contract mismatch")
+    if "contract" in document and (not revised or document["contract"] != revised_contract()):
+        raise ValueError("Incompatible controller contract")
+    if ("preset" in document or preset is not None or task in (TEAM, DUAL)) and preset not in (PRESET, REVISED_A):
         raise ValueError("Unknown controller preset")
     if checkpoint_configuration is not None and (preset != saved.get("preset") or task != saved.get("task", task)):
         raise ValueError("Checkpoint controller or preset mismatch")
-    network_defaults, learner_defaults = comparison_defaults(task) if preset else defaults(task)
+    if revised:
+        network_defaults, learner_defaults = revised_defaults()
+    else:
+        network_defaults, learner_defaults = comparison_defaults(task) if preset else defaults(task)
     resolved = {"task": task, "runtime": runtime}
     if preset:
         resolved["preset"] = preset
@@ -126,7 +137,11 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
         sections = dict(goal=dict(radius=.4), wind=dict(force_observation_std=0.),
                         control=dict(request_violation_mode="recovery"),
                         rewards=dict(profile="refined", time_penalty=0., motor_violation_penalty=-10.,
-                                     moment_smoothing=-.1))
+                                     moment_smoothing=-.005 if revised else -.1))
+        if revised:
+            resolved["contract"] = revised_contract()
+            sections["scenario"] = dict(mode="radial", horizontal_distance_range=[0., 1.], goal_z_range=[1., 1.])
+            sections["wind"]["mode"] = "zero"
         for key, settings in sections.items():
             if key in saved:
                 settings.update(saved[key])
@@ -187,7 +202,22 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
         if samples % config["mini_batches"]:
             raise ValueError(f"learners.{agent}.mini_batches must divide the rollout sample count ({samples})")
     if preset:
-        validate_comparison(resolved)
+        if revised:
+            expected = dict(networks={a: asdict(c) for a, c in network_defaults.items()},
+                            learners={a: asdict(c) for a, c in learner_defaults.items()},
+                            goal=asdict(GoalConfig(radius=.4)),
+                            control=asdict(ControlLimits(request_violation_mode=resolved["control"]["request_violation_mode"])),
+                            rewards=asdict(RewardConfig(profile="refined", time_penalty=0.,
+                                                        motor_violation_penalty=-10., moment_smoothing=-.005)),
+                            wind=WindConfig(mode="zero", force_observation_std=0.).to_dict(),
+                            scenario=ScenarioConfig(**sections["scenario"]).to_dict())
+            for key, value in expected.items():
+                if resolved[key] != value:
+                    raise ValueError(f"Incompatible {REVISED_A} {key}")
+            if runtime["randomize_initial_age"]:
+                raise ValueError("marl-a-v2 requires zero initial age")
+        else:
+            validate_comparison(resolved)
         for key in ("control", "rewards"):
             if key in saved and any(resolved[key][k] != v for k, v in saved[key].items()):
                 raise ValueError(f"Checkpoint conflict: {key}")

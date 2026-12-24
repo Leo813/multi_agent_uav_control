@@ -117,6 +117,34 @@ restarts interaction in a fresh environment. Exact mock resume includes
 interaction state. Existing v1/v2 loading and explicit v1 KL import remain
 available for the original configurations. No historical conversion is provided.
 
+## Revised MARL A (Stage 8F.8, software only)
+
+The explicit `marl-a-v2` preset uses the original MARL adapter and observation
+order. Translation gets the first 25 features above, Yaw the first 16.
+Each independent centralized critic sees the concatenation in that order
+(41 features). The task tracks hold and time internally. The actors have
+44/44 and 36/36 hidden units with 3,308 and 1,982 parameters. Each critic
+has 40/24 hidden units and 2,689 parameters. Total capacity is 10,668.
+
+This preset keeps the individual MARL allocation above with zero elapsed-time
+charge and changes both normalized moment coefficients to 0.005. The physical
+mixer still receives gyro compensation. The smoothing reference is the
+projected command before compensation. Each original MAPPO optimizer owns
+one policy and its value network. The joint gradient norm limit is 1. Both
+follow that actor's adaptive rate (0.0003 initially, ceiling 0.008) and
+stop together above mean epoch KL 0.016. Gamma is 0.99. The other agent
+continues independently. Only compatible format 4 checkpoints can resume.
+
+The [minimal example](../examples/marl-a-v2.json) resolves to the radial
+Stage 1 task with zero wind and observation noise, fresh episode ages and
+a strict 0.40 m, 150-step hold. Training bounds requests in recovery mode.
+Evaluation requires strict mode. For a future separately authorized run,
+the CMD invocation from the repository root would be
+
+```bat
+python train_agent.py --task MARL --preset marl-a-v2 --config examples\marl-a-v2.json --headless
+```
+
 ## Progression
 
 Each `strict_pair` plan starts fresh at seed 0, with 512 environments and

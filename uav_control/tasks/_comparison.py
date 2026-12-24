@@ -5,6 +5,10 @@ import torch
 from ..controllers import HOLD_RADIUS, TEAM
 
 
+def uses_command_history(cfg):
+    return getattr(cfg, "comparison_controller", None) or getattr(cfg, "revised_a", False)
+
+
 def reset(task, ids):
     if not hasattr(task, "training_hold"):
         task.training_hold = torch.zeros_like(task.check_count)
