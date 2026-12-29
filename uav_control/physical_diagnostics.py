@@ -19,6 +19,7 @@ class PhysicalDiagnostics:
         self.totals = {}
         self.peaks = {}
         self.approach = None
+        self.previous_applied = None
 
     @torch.no_grad()
     def reset(self, ids, goal, start):
@@ -110,6 +111,15 @@ class PhysicalDiagnostics:
             limits = task.cfg.control
             unsafe = ((motors.applied < limits.min_motor_force) | (motors.applied > limits.max_motor_force)
                       | (motors.applied_change > motors.max_change) | ~torch.isfinite(motors.applied)).any(dim=1)
+            if getattr(task.cfg, "revised_a", False):
+                # Check observed outputs across drains, independently of the actuator's change field.
+                # A reset exempts just the first delta, never the absolute limits.
+                if self.previous_applied is None:
+                    self.previous_applied = torch.zeros_like(motors.applied)
+                delta = (motors.applied - self.previous_applied).abs()
+                unsafe |= (~self.first & (delta > limits.motor_force_rate * task.step_dt).any(dim=1))
+                unsafe |= ~torch.isfinite(motors.applied_change).all(dim=1)
+                self.previous_applied.copy_(motors.applied)
             self._add("control/applied_violations", unsafe)
             self.approach.measure(task, self, self.raw_request, bounded, unsafe, (linear, angular, yaw))
         self._add("assisted_successes", self.success & self.had_correction)
@@ -220,6 +230,8 @@ class PhysicalDiagnostics:
         if self.approach is not None:
             result.update(self.approach.drain())
             result["physical/control/applied_violations"] = int(values.pop("control/applied_violations"))
+            if self.previous_applied is not None:
+                result["physical/control/correction_count"] = int(values["control/bounded_fraction"])
             for outcome in self.outcomes:
                 count = values["outcome/" + outcome + "/count"]
                 if count:

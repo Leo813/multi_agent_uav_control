@@ -27,7 +27,8 @@ class _Adapter:
         from .physical_diagnostics import PhysicalDiagnostics
 
         self.physical_diagnostics = PhysicalDiagnostics(self.num_envs, self.device)
-        if self.controller:
+        # Revised A shares the measurements but keeps the native, untimed state.
+        if self.controller or getattr(getattr(self.native, "cfg", None), "revised_a", False):
             from .approach import Approach
             self.physical_diagnostics.approach = Approach(self.num_envs, self.device,
                                                           self.native.cfg.scenario, self.native.cfg.goal.radius)

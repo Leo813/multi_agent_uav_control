@@ -117,7 +117,7 @@ restarts interaction in a fresh environment. Exact mock resume includes
 interaction state. Existing v1/v2 loading and explicit v1 KL import remain
 available for the original configurations. No historical conversion is provided.
 
-## Revised MARL A (Stage 8F.8, software only)
+## Revised MARL A
 
 The explicit `marl-a-v2` preset uses the original MARL adapter and observation
 order. Translation gets the first 25 features above, Yaw the first 16.
@@ -138,12 +138,21 @@ continues independently. Only compatible format 4 checkpoints can resume.
 The [minimal example](../examples/marl-a-v2.json) resolves to the radial
 Stage 1 task with zero wind and observation noise, fresh episode ages and
 a strict 0.40 m, 150-step hold. Training bounds requests in recovery mode.
-Evaluation requires strict mode. For a future separately authorized run,
-the CMD invocation from the repository root would be
+Use the standalone launcher for training, format 4 resume and strict evaluation.
+The fixed, hybrid and strict-pair curriculum runners reject this preset and
+its checkpoints during preflight. The example enables physical diagnostics
+including approach, raw requests, corrections and applied violations without
+adding any policy or critic features. From the repository root, a short
+training invocation is
 
 ```bat
 python train_agent.py --task MARL --preset marl-a-v2 --config examples\marl-a-v2.json --headless
 ```
+
+Supply `--checkpoint PATH` to resume. For deterministic evaluation use
+`--mode evaluate --checkpoint PATH` and set `control.request_violation_mode`
+to `strict` in the evaluation input. Use a new managed output directory
+for every launch. The preset currently supports only the Stage 1 scenario.
 
 ## Progression
 
