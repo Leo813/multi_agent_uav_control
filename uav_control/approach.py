@@ -63,12 +63,15 @@ class Approach:
             "minimum_m": diag.minimum, "start_inside": self.start.norm(dim=1) < self.radius,
             "arrived": reached, "entry_s": entry.clamp_min(0) * dt, "post_entry_s": duration * dt,
             "post_entry_rms_m": (squared / duration.clamp_min(1)).sqrt(),
-            "hold40_s": best40 * dt, "hold25_partial_s" if self.radius == HOLD_RADIUS else "hold25_s": best25 * dt,
+            "hold40_s": best40 * dt,
+            "hold25_s" if self.radius == PRECISION_RADIUS else "hold25_partial_s": best25 * dt,
             "occupied_steps": inside, "linear": lin, "angular": ang, "abs_yaw": yaw,
             "raw_steps": requests, "corrected_episodes": diag.had_correction,
             "correction_steps": corrections, "applied_violations": violations,
             "system_return": diag.system_return,
         }
+        if self.radius not in (HOLD_RADIUS, PRECISION_RADIUS):
+            self.fields["active_hold_s"] = diag.longest
         values = torch.stack(list(self.fields.values()), dim=1)
         if self.totals is None:
             self.totals = values.new_zeros(((len(self.edges) - 1) * 8, values.size(1)))

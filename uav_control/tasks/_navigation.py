@@ -103,7 +103,10 @@ def advance(task, timeout):
     failure = torch.stack(tuple(reasons.values())).any(dim=0)
     task.physical_failure = failure
     success = threshold & ~failure
+    amount = getattr(task.cfg, "outer_bonus", 0)
     task.bonus = success * task.cfg.goal.bonus
+    if amount:
+        task.bonus = _comparison.split_payment(task, success, failure, timeout, amount)
     terminated = failure | success
     diagnostics = getattr(task, "_physical_diagnostics", None)
     if diagnostics is not None:

@@ -143,6 +143,9 @@ def prepare_experiment(args, loaded=None):
         validate_learner(args.task, loaded.learner)
     experiment = resolve(args.task, document, overrides,
                          configuration(loaded.learner) if loaded else None)
+    if "precision" in experiment:
+        from .precision import validate_parent
+        validate_parent(args, loaded, experiment)
     if experiment.get("preset") in A_PRESETS:
         if (experiment["preset"] == DEEP_A and loaded and args.mode == "evaluate"
                 and experiment["scenario"] != loaded.learner.scenario):
@@ -233,6 +236,9 @@ def _run(args):
         experiment = prepare_experiment(args, loaded)
         if loaded and args.device != "cpu":
             loaded = _load_parent(args, args.device)
+    if "precision" in experiment:
+        from .precision import validate_parent
+        validate_parent(args, loaded, experiment)
     seed_everything(args.seed)
     register_tasks()
     spec = TASKS[physical_task(args.task)]
@@ -249,6 +255,8 @@ def _run(args):
     cfg.rewards = RewardConfig(**experiment["rewards"])
     if experiment.get("preset") in A_PRESETS:
         cfg.revised_a = True
+        if "precision" in experiment:
+            cfg.outer_bonus = experiment["precision"]["outer_bonus"]
     elif experiment.get("preset") == PRESET:
         cfg.comparison_controller = args.task
         if args.task == "SARL":
@@ -270,6 +278,12 @@ def _run(args):
         metadata_record["comparison"] = learner.contract
     elif experiment.get("preset") in A_PRESETS:
         metadata_record["contract"] = learner.contract
+    if "precision" in experiment:
+        from .precision import bind
+        if args.mode == "train":
+            bind(learner, experiment["precision"])
+        metadata_record["contract"] = experiment["contract"]
+        metadata_record["precision"] = experiment["precision"]
     if loaded and loaded.legacy_import:
         metadata_record["legacy_kl_import"] = loaded.legacy_import
     with RunOutputs(experiment, metadata_record) as outputs:
@@ -294,7 +308,7 @@ def _run(args):
                 native.close()
 
 
-def main(argv=None):
+def main(argv=None, *, precision_driver=False):
     try:
         from isaaclab.app import AppLauncher
     except ModuleNotFoundError as error:
@@ -307,6 +321,8 @@ def main(argv=None):
     try:
         loaded = _load_parent(args, "cpu")
         args._experiment = prepare_experiment(args, loaded)
+        if "precision" in args._experiment and not precision_driver:
+            raise ValueError("Use the bounded precision driver")
         if args.enable_legacy_kl and not args.managed_outputs:
             raise ValueError("--enable-legacy-kl requires managed outputs for provenance")
         del loaded

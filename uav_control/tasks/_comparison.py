@@ -14,6 +14,10 @@ def reset(task, ids):
         task.training_hold = torch.zeros_like(task.check_count)
         task.command = torch.zeros_like(task._moment[:, 0])
         task.previous_command = torch.zeros_like(task.command)
+    if getattr(task.cfg, "outer_bonus", 0):
+        if not hasattr(task, "outer_paid"):
+            task.outer_paid = torch.zeros_like(task.check_count, dtype=torch.bool)
+        task.outer_paid[ids] = False
     task.training_hold[ids] = 0
     task.command[ids] = 0
     task.previous_command[ids] = 0
@@ -27,6 +31,16 @@ def record_command(task, command):
 def advance_hold(task):
     # Independent of scoring. Precision flights continue past the training threshold.
     task.training_hold = torch.where(task.goal_distance < HOLD_RADIUS, task.training_hold + 1, 0)
+
+
+def split_payment(task, success, failure, timeout, amount):
+    """One outer credit per flight. Both holds start on the same tick."""
+    advance_hold(task)
+    credit = ((task.training_hold == task.hover_steps) & ~task.outer_paid
+              & ~failure & ~timeout & ~success)
+    balance = task.cfg.goal.bonus - amount * task.outer_paid
+    task.outer_paid.logical_or_(credit)
+    return torch.where(success, balance, credit * float(amount))
 
 
 def extend(task, observations):

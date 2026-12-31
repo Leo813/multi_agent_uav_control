@@ -19,7 +19,7 @@ from .tasks._scenario import ScenarioConfig
 from .tasks._wind import WindConfig
 
 
-SECTIONS = ("task", "preset", "contract", "runtime", "networks", "learners", "control", "scenario", "wind", "goal", "rewards")
+SECTIONS = ("precision", "task", "preset", "contract", "runtime", "networks", "learners", "control", "scenario", "wind", "goal", "rewards")
 
 
 RUNTIME_DEFAULTS = dict(num_envs=None, updates=10, seed=0, device="cuda:0",
@@ -114,6 +114,11 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     runtime.update(_object(runtime_overrides or {}, runtime, "runtime overrides"))
     validate_runtime(runtime)
     saved = checkpoint_configuration or {}
+    if "precision" in document:
+        from .precision import validate_experiment
+        return validate_experiment(task, document, runtime, saved)
+    if "precision" in saved:
+        raise ValueError("Precision checkpoint requires an explicit precision experiment")
     preset = document.get("preset", saved.get("preset", PRESET if task in (TEAM, DUAL) else None))
     revised = preset in A_PRESETS
     if revised and task != "MARL":
