@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from .mappo import MAPPOConfig
-from .controllers import (PRESET, REVISED_A, TEAM, DUAL, comparison_defaults, revised_contract,
+from .controllers import (A_PRESETS, DEEP_A, PRESET, TEAM, DUAL, comparison_defaults, revised_contract,
                           revised_defaults, validate_comparison)
 from .networks import NetworkConfig
 from .ppo import PPOConfig
@@ -115,19 +115,19 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
     validate_runtime(runtime)
     saved = checkpoint_configuration or {}
     preset = document.get("preset", saved.get("preset", PRESET if task in (TEAM, DUAL) else None))
-    revised = preset == REVISED_A
+    revised = preset in A_PRESETS
     if revised and task != "MARL":
-        raise ValueError("marl-a-v2 requires MARL")
-    if revised and checkpoint_configuration is not None and saved.get("contract") != revised_contract():
+        raise ValueError(f"{preset} requires MARL")
+    if revised and checkpoint_configuration is not None and saved.get("contract") != revised_contract(preset):
         raise ValueError("Checkpoint contract mismatch")
-    if "contract" in document and (not revised or document["contract"] != revised_contract()):
+    if "contract" in document and (not revised or document["contract"] != revised_contract(preset)):
         raise ValueError("Incompatible controller contract")
-    if ("preset" in document or preset is not None or task in (TEAM, DUAL)) and preset not in (PRESET, REVISED_A):
+    if ("preset" in document or preset is not None or task in (TEAM, DUAL)) and preset not in (PRESET, *A_PRESETS):
         raise ValueError("Unknown controller preset")
     if checkpoint_configuration is not None and (preset != saved.get("preset") or task != saved.get("task", task)):
         raise ValueError("Checkpoint controller or preset mismatch")
     if revised:
-        network_defaults, learner_defaults = revised_defaults()
+        network_defaults, learner_defaults = revised_defaults(preset)
     else:
         network_defaults, learner_defaults = comparison_defaults(task) if preset else defaults(task)
     resolved = {"task": task, "runtime": runtime}
@@ -139,8 +139,9 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
                         rewards=dict(profile="refined", time_penalty=0., motor_violation_penalty=-10.,
                                      moment_smoothing=-.005 if revised else -.1))
         if revised:
-            resolved["contract"] = revised_contract()
-            sections["scenario"] = dict(mode="radial", horizontal_distance_range=[0., 1.], goal_z_range=[1., 1.])
+            resolved["contract"] = revised_contract(preset)
+            stage_one = dict(mode="radial", horizontal_distance_range=[0., 1.], goal_z_range=[1., 1.])
+            sections["scenario"] = stage_one.copy()
             sections["wind"]["mode"] = "zero"
         for key, settings in sections.items():
             if key in saved:
@@ -211,11 +212,18 @@ def resolve(task, document=None, runtime_overrides=None, checkpoint_configuratio
                                                         motor_violation_penalty=-10., moment_smoothing=-.005)),
                             wind=WindConfig(mode="zero", force_observation_std=0.).to_dict(),
                             scenario=ScenarioConfig(**sections["scenario"]).to_dict())
+            if preset == DEEP_A:
+                stage_two = ScenarioConfig(mode="radial", horizontal_distance_range=[1., 2.],
+                                           goal_z_range=[.5, 1.5]).to_dict()
+                expected["scenario"] = (stage_two if resolved["scenario"] == stage_two
+                                        else ScenarioConfig(**stage_one).to_dict())
+                if "scenario" in saved and saved["scenario"] != resolved["scenario"] and saved["scenario"] == stage_two:
+                    raise ValueError("Cannot resume Stage 2 into Stage 1")
             for key, value in expected.items():
                 if resolved[key] != value:
-                    raise ValueError(f"Incompatible {REVISED_A} {key}")
+                    raise ValueError(f"Incompatible {preset} {key}")
             if runtime["randomize_initial_age"]:
-                raise ValueError("marl-a-v2 requires zero initial age")
+                raise ValueError(f"{preset} requires zero initial age")
         else:
             validate_comparison(resolved)
         for key in ("control", "rewards"):

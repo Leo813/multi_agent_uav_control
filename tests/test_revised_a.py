@@ -12,7 +12,7 @@ from test_native_launcher import FakeAppLauncher
 from test_workflow import assert_tree_equal, learning_state
 from uav_control import launcher, ppo
 from uav_control.checkpoints import configuration, load_checkpoint, resume_training, save_checkpoint
-from uav_control.controllers import PRESET, REVISED_A, revised_contract
+from uav_control.controllers import A_PRESETS, PRESET, REVISED_A, revised_contract
 from uav_control.experiment import read_config, resolve
 from uav_control.mappo import AGENTS, MAPPOLearner, RevisedALearner
 from uav_control.tasks import _comparison, _navigation
@@ -25,8 +25,8 @@ def settings(**kwargs):
     return resolve("MARL", dict(preset=REVISED_A, **kwargs))
 
 
-def learner(device="cpu"):
-    return launcher.make_learner("MARL", device, settings())
+def learner(device="cpu", preset=REVISED_A):
+    return launcher.make_learner("MARL", device, resolve("MARL", {"preset": preset}))
 
 
 def test_config_and_cli(tmp_path):
@@ -57,8 +57,10 @@ def test_config_and_cli(tmp_path):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_capacity_and_inference(device, monkeypatch):
-    m = learner(device)
+@pytest.mark.parametrize("preset", A_PRESETS)
+def test_capacity_and_inference(device, monkeypatch, preset):
+    m = learner(device, preset)
+    critic = 2689 if preset == REVISED_A else 5969
     assert isinstance(m, RevisedALearner) and len(m.optimizers) == 2
     seen = set()
     for a, width, count in zip(AGENTS, (25, 16), (3308, 1982)):
@@ -67,8 +69,8 @@ def test_capacity_and_inference(device, monkeypatch):
         assert not ids & seen
         seen |= ids
         assert ids == {p.data_ptr() for p in m.optimizers[a].param_groups[0]["params"]}
-        assert sum(p.numel() for k, p in model.named_parameters() if k.startswith("value_")) == 2689
-        assert sum(p.numel() for p in model.parameters()) == count + 2689
+        assert sum(p.numel() for k, p in model.named_parameters() if k.startswith("value_")) == critic
+        assert sum(p.numel() for p in model.parameters()) == count + critic
         monkeypatch.setattr(model.value_trunk, "forward", lambda *_: pytest.fail("critic in inference"))
         m.act(a, torch.zeros(2, width, device=device), deterministic=True)
         assert m.observation_normalizers[a].count == 1
@@ -162,9 +164,10 @@ def test_command_allocation_and_terminal_priority():
 
 
 @pytest.mark.parametrize("stops", [(), ("Translation",), ("Yaw",), AGENTS])
-def test_independent_joint_steps(stops, monkeypatch):
+@pytest.mark.parametrize("preset", A_PRESETS)
+def test_independent_joint_steps(stops, monkeypatch, preset):
     seed_everything(123)
-    m = learner()
+    m = learner(preset=preset)
     old_loss, old_clip = ppo.ppo_loss, torch.nn.utils.clip_grad_norm_
     signals = iter([v for a in AGENTS for v in ([.04] * 2 if a in stops else [0.] * 16)])
     clips = []
