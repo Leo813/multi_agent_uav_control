@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import _recovery
 from ._curriculum_runs import checkpoint, child, digest, evaluation_id, read
-from .controllers import HOLD_RADIUS, PRESET, REVISED_A
+from .controllers import A_PRESETS, HOLD_RADIUS, PRESET
 from .experiment import _object, resolve
 from .run_outputs import atomic_json
 from .training import Progress
@@ -59,9 +59,9 @@ def resolve_curriculum(document, starting=None):
         raise ValueError("stages must be a nonempty array")
     common = document["common"]
     _fields(common, "common", "runtime", "preset scenario wind control goal rewards networks learners")
-    standalone = f"{REVISED_A} requires the standalone launcher and cannot run in a curriculum"
-    if common.get("preset") == REVISED_A:
-        raise ValueError(standalone)
+    standalone = "{} requires the standalone launcher and cannot run in a curriculum"
+    if common.get("preset") in A_PRESETS:
+        raise ValueError(standalone.format(common["preset"]))
     overrides = dict(headless=True, physical_diagnostics=True, managed_outputs=True)
     _fields(common["runtime"], "common.runtime", "num_envs",
             "device seed rendering_mode checkpoint_interval tensorboard randomize_initial_age "
@@ -73,13 +73,13 @@ def resolve_curriculum(document, starting=None):
     initial, learning = asdict(Progress()), None
     if starting:
         initial, learning = checkpoint(task, starting, common["runtime"].get("device", "cuda:0"))
-        if learning.get("preset") == REVISED_A:
-            raise ValueError(standalone)
+        if learning.get("preset") in A_PRESETS:
+            raise ValueError(standalone.format(learning["preset"]))
     if paired and (common.get("preset") != PRESET or starting or len(document["stages"]) != 4):
         raise ValueError("strict_pair requires four fresh comparison stages")
     base = resolve(task, common, overrides, learning)
-    if base.get("preset") == REVISED_A:
-        raise ValueError(standalone)
+    if base.get("preset") in A_PRESETS:
+        raise ValueError(standalone.format(base["preset"]))
     if base.get("preset") and (starting or base["goal"]["radius"] != HOLD_RADIUS):
         raise ValueError("Comparison curricula start fresh and use the training hold")
     horizon = next(iter(base["learners"].values()))["horizon"]

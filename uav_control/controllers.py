@@ -2,6 +2,8 @@
 
 PRESET = "comparison-v1"
 REVISED_A = "marl-a-v2"
+DEEP_A = "marl-a-v3"
+A_PRESETS = (REVISED_A, DEEP_A)
 CONTROLLERS = ("SARL", "MARL", "MARL_1C1H", "MARL_1C2H")
 TEAM = "MARL_1C1H"
 DUAL = "MARL_1C2H"
@@ -31,25 +33,28 @@ def contract(controller):
                     controller, {a: [a] for a in features}))
 
 
-def revised_contract():
+def revised_contract(preset=REVISED_A):
     """Original local inputs and untimed centralized state, with distinct A semantics."""
     spec = contract("MARL")
     features = spec["features"]
     features["Translation"] = features["Translation"][:-2]
     features["Yaw"] = features["Yaw"][:-1]
-    spec.update(preset=REVISED_A, state=list(features), state_dim=41,
+    spec.update(preset=preset, state=list(features), state_dim=41,
                 optimizer="joint-adam-per-agent", moment_reference="projected-before-gyro",
                 allocation={"Translation": ["navigation", "half_shared", "linear", "xy", "thrust", "moment_xy"],
                             "Yaw": ["navigation", "half_shared", "z", "moment_z"]})
+    if preset == DEEP_A:
+        spec["critic_hidden_sizes"] = [48, 48, 32]
     return spec
 
 
-def revised_defaults():
+def revised_defaults(preset=REVISED_A):
     from .mappo import MAPPOConfig
     from .networks import NetworkConfig
 
+    widths = (48, 48, 32) if preset == DEEP_A else (40, 24)
     networks = {a: NetworkConfig(obs, act, (width, width), shared=False, initial_log_std=-1.,
-                                 critic_observation_dim=41, critic_hidden_sizes=(40, 24))
+                                 critic_observation_dim=41, critic_hidden_sizes=widths)
                 for a, obs, act, width in (("Translation", 25, 4, 44), ("Yaw", 16, 1, 36))}
     return networks, {a: MAPPOConfig(gamma=.99, max_lr=.008, kl_early_stopping=True) for a in networks}
 

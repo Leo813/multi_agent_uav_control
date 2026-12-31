@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from time import perf_counter
 
-from .controllers import CONTROLLERS, PRESET, REVISED_A, PRECISION_RADIUS, physical_task
+from .controllers import A_PRESETS, CONTROLLERS, DEEP_A, PRESET, PRECISION_RADIUS, physical_task
 
 
 class ExperimentParser(argparse.ArgumentParser):
@@ -22,7 +22,7 @@ class ExperimentParser(argparse.ArgumentParser):
 def build_parser(app_launcher):
     parser = ExperimentParser(description="Independent UAV PPO/MAPPO with Isaac Lab 2.2.1", allow_abbrev=False)
     parser.add_argument("--task", choices=CONTROLLERS)
-    parser.add_argument("--preset", choices=(PRESET, REVISED_A))
+    parser.add_argument("--preset", choices=(PRESET, *A_PRESETS))
     parser.add_argument("--mode", choices=("train", "evaluate"), default="train")
     parser.add_argument("--num_envs", type=int, default=None, help="Override original task environment count")
     parser.add_argument("--updates", type=int, default=10, help="Additional complete learner updates")
@@ -80,7 +80,7 @@ def make_learner(task, device, experiment=None):
     if experiment.get("preset") == PRESET:
         from .comparison import ComparisonLearner
         return ComparisonLearner(resolve(task, experiment), device)
-    if experiment.get("preset") == REVISED_A:
+    if experiment.get("preset") in A_PRESETS:
         from .mappo import RevisedALearner
         return RevisedALearner(experiment, device)
     models = {a: ActorCritic(NetworkConfig(**c)).to(device) for a, c in experiment["networks"].items()}
@@ -143,10 +143,13 @@ def prepare_experiment(args, loaded=None):
         validate_learner(args.task, loaded.learner)
     experiment = resolve(args.task, document, overrides,
                          configuration(loaded.learner) if loaded else None)
-    if experiment.get("preset") == REVISED_A:
+    if experiment.get("preset") in A_PRESETS:
+        if (experiment["preset"] == DEEP_A and loaded and args.mode == "evaluate"
+                and experiment["scenario"] != loaded.learner.scenario):
+            raise ValueError("D+ evaluation must match checkpoint stage")
         mode = "strict" if args.mode == "evaluate" else "recovery"
         if document.get("control", {}).get("request_violation_mode", mode) != mode:
-            raise ValueError(f"{REVISED_A} requires {mode} mode for {args.mode}")
+            raise ValueError(f"{experiment['preset']} requires {mode} mode for {args.mode}")
         experiment["control"]["request_violation_mode"] = mode
     if experiment.get("preset"):
         if args.mode == "train" and experiment["goal"]["radius"] == PRECISION_RADIUS:
@@ -162,7 +165,7 @@ def prepare_experiment(args, loaded=None):
     return experiment
 
 
-def train_updates(trainer, args, outputs):
+def train_updates(trainer, args, outputs, *, review=None):
     """Measure complete collection + optimization; sinks/saves are outside timing."""
     from dataclasses import asdict
     from .checkpoints import save_checkpoint
@@ -183,6 +186,8 @@ def train_updates(trainer, args, outputs):
         print(json.dumps(record, allow_nan=False))
         outputs.record(record)
         outputs.checkpoint(trainer)
+        if review is not None and review(trainer, outputs):
+            break
     if args.checkpoint_out is not None:
         save_checkpoint(args.checkpoint_out, trainer, include_environment=False)
     outputs.checkpoint(trainer, final=True)
@@ -242,7 +247,7 @@ def _run(args):
     cfg.wind = WindConfig(**experiment["wind"])
     cfg.goal = GoalConfig(**experiment["goal"])
     cfg.rewards = RewardConfig(**experiment["rewards"])
-    if experiment.get("preset") == REVISED_A:
+    if experiment.get("preset") in A_PRESETS:
         cfg.revised_a = True
     elif experiment.get("preset") == PRESET:
         cfg.comparison_controller = args.task
@@ -256,12 +261,14 @@ def _run(args):
     cfg.legacy_telemetry_dir = (str(args.legacy_telemetry_dir.expanduser().resolve())
                                 if args.legacy_telemetry_dir is not None else None)
     learner = loaded.learner if loaded else make_learner(args.task, args.device, experiment)
+    if experiment.get("preset") == DEEP_A:
+        learner.scenario = experiment["scenario"]
     validate_learner(args.task, learner)
     experiment["runtime"]["num_envs"] = getattr(cfg.scene, "num_envs", args.num_envs)
     metadata_record = run_metadata(args, cfg, learner) if args.managed_outputs else {}
     if experiment.get("preset") == PRESET:
         metadata_record["comparison"] = learner.contract
-    elif experiment.get("preset") == REVISED_A:
+    elif experiment.get("preset") in A_PRESETS:
         metadata_record["contract"] = learner.contract
     if loaded and loaded.legacy_import:
         metadata_record["legacy_kl_import"] = loaded.legacy_import

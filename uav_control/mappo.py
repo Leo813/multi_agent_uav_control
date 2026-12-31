@@ -103,6 +103,7 @@ class MAPPOLearner:
             self.value_normalizers[agent] = (RunningNormalizer(1, clip=None, **options)
                                              if c.normalize_values else None)
         self._pending: MAPPOBatch | None = None
+        self.fit_observers = {}
         self.diagnostics = None  # Optional PolicyDiagnostics, never checkpointed.
 
     def _ready_for_collection(self):
@@ -165,6 +166,8 @@ class MAPPOLearner:
         for agent in AGENTS:
             batches[agent] = _prepare_ppo_batch(rollout.agents[agent], self.configs[agent],
                                                self.observation_normalizers[agent], self.value_normalizers[agent])
+            if agent in self.fit_observers:
+                self.fit_observers[agent].begin(rollout.agents[agent].values, batches[agent].reward_returns)
             scaler = self.state_normalizers[agent]
             states[agent] = (raw_states if scaler is None else scaler.normalize(raw_states)).clone()
         result = MAPPOBatch(batches, states, raw_states)
@@ -189,7 +192,8 @@ class MAPPOLearner:
         for agent in AGENTS:
             reports[agent] = _optimize_ppo(self.models[agent], self.optimizers[agent], batch.agents[agent],
                                           self.configs[agent], critic_states=batch.critic_states[agent],
-                                          generator=generator, trace=traces.get(agent))
+                                          generator=generator, trace=traces.get(agent),
+                                          observer=self.fit_observers.get(agent))
         for agent in AGENTS:
             for scaler, data in ((self.observation_normalizers[agent], batch.agents[agent].raw_observations),
                                  (self.state_normalizers[agent], batch.raw_states),
@@ -204,16 +208,17 @@ class MAPPOLearner:
 
 
 class RevisedALearner(MAPPOLearner):
-    """Fixed Stage 8F.8 architecture with the original joint optimizer per agent."""
+    """Revised A presets with the original joint optimizer per agent."""
 
     def __init__(self, experiment, device, dtype=torch.float32):
-        from .controllers import REVISED_A
+        from .controllers import A_PRESETS
         from .experiment import resolve
 
-        if experiment.get("preset") != REVISED_A:
-            raise ValueError("Revised A requires marl-a-v2")
+        if experiment.get("preset") not in A_PRESETS:
+            raise ValueError("Revised A requires marl-a-v2 or marl-a-v3")
         settings = resolve("MARL", experiment)
         self.task = "MARL"
+        self.scenario = settings["scenario"]
         self.contract = settings["contract"]
         self.control = {k: v for k, v in settings["control"].items() if k != "request_violation_mode"}
         self.rewards = settings["rewards"]

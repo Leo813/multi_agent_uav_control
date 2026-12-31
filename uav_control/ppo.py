@@ -271,7 +271,7 @@ def _prepare_ppo_batch(rollout: Rollout, c: PPOConfig,
 
 def _optimize_ppo(model, optimizer: torch.optim.Optimizer, batch: PPOBatch,
                   c: PPOConfig, *, critic_states: torch.Tensor | None = None,
-                  generator: torch.Generator | None = None, trace=None, schedule=None) -> UpdateDiagnostics:
+                  generator: torch.Generator | None = None, trace=None, schedule=None, observer=None) -> UpdateDiagnostics:
     """One shared update implementation; caller owns lifecycle and statistics."""
     device = batch.observations.device
     size = batch.advantages.numel()
@@ -315,8 +315,12 @@ def _optimize_ppo(model, optimizer: torch.optim.Optimizer, batch: PPOBatch,
                 finite(losses.total, "actor loss")
             optimizer.zero_grad(set_to_none=True)
             losses.total.backward()
+            if observer is not None:
+                observer.before_clip(model)
             grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), c.max_grad_norm,
                                                       error_if_nonfinite=True)
+            if observer is not None:
+                observer.after_clip(grad_norm)
             optimizer.step()
             if trace is not None:
                 trace.after(grad_norm)

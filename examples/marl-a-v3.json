@@ -1,0 +1,8 @@
+{
+  "task": "MARL",
+  "preset": "marl-a-v3",
+  "runtime": {
+    "num_envs": 1024, "updates": 120, "checkpoint_interval": 30, "headless": true,
+    "physical_diagnostics": true, "tensorboard": true
+  }
+}

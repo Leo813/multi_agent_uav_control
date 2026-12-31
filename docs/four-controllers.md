@@ -154,6 +154,53 @@ Supply `--checkpoint PATH` to resume. For deterministic evaluation use
 to `strict` in the evaluation input. Use a new managed output directory
 for every launch. The preset currently supports only the Stage 1 scenario.
 
+## Revised MARL A with deeper critics (D+)
+
+The opt-in `marl-a-v3` preset retains revised A's local actors, untimed
+Translation then Yaw state, flight commands, reward allocation and joint
+optimization. Each independent critic now has ELU hidden widths 48, 48, 32
+and a linear output (5,969 parameters each, 17,228 total including both
+actors). The changed parameter shapes can shift initialization draws even
+at seed 0. Format 5 persists the preset, contract and mission. It accepts
+the Stage 1 distribution above and Stage 2 with radial range 1–2 m and
+independent altitude 0.5–1.5 m. Evaluation must match the saved stage.
+Training may move forward from Stage 1. No older weights are converted.
+
+The [minimal example](../examples/marl-a-v3.json) sets the standalone block
+defaults. Use the dedicated coordinator for early progression. From the root
+with the prepared interpreter, the Stage 8F.10 review package supplies the
+following Windows CMD entry point under the ignored validation directory.
+
+```bat
+python -B -u outputs\validation\8F10\campaign.py --execute
+```
+
+This command requires the verified source manifest, plans and ledger.
+It revalidates completed work and refuses ambiguous launches. To reproduce
+in a fresh checkout use the setup steps in the review report. A standalone
+`train_agent.py` invocation does not run the paired evaluations.
+
+`uav_control.deep_a.experiment` builds each headless input. The coordinator
+calls `train_block` with a synchronous review callback. Every 30 updates
+it pauses the live 1,024-environment trainer for two separate strict
+64 × 1,000 tests (seeds 0 then 1). The periodic file stays canonical.
+A full 120-update block ends with a fresh-environment resume if needed.
+Each seed must complete at least 64 flights, win at least 85% and fail
+physically on at most 15%. Timeout-only completions count. Applied
+violations invalidate the evidence. Two consecutive passes stop a stage
+immediately, including at the 360 or 600 additional update cap. Replay
+ranks all passing pairs by worst-seed success, raw violation fraction,
+mean post-entry RMS distance, in-goal angular then linear speed, completed
+system return and earlier local update. Stage 2 starts from the Stage 1
+winner with its original learner progress. A cap without a streak blocks
+handoff. No further stage is scheduled.
+
+Optional `FitObserver` measurements use frozen rollout predictions and GAE
+targets in scaled reward units before value normalization. Explained variance
+uses population variance and is undefined at target variance ≤ 1e-12.
+Actor norms include log standard deviations. Both norms are measured before
+the existing joint clip.
+
 ## Progression
 
 Each `strict_pair` plan starts fresh at seed 0, with 512 environments and

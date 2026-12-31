@@ -11,7 +11,7 @@ from test_native_launcher import FakeAppLauncher
 from test_revised_a import commands, stand_in
 from uav_control import curriculum, launcher
 from uav_control.checkpoints import load_checkpoint
-from uav_control.controllers import PRESET, REVISED_A
+from uav_control.controllers import DEEP_A, PRESET, REVISED_A
 from uav_control.tasks import TASKS
 
 
@@ -111,7 +111,8 @@ def test_measurement_is_passive():
     torch.testing.assert_close(rollout(True), rollout(False), rtol=0, atol=0)
 
 
-def test_standalone_format4_lifecycle(tmp_path, monkeypatch):
+@pytest.mark.parametrize("preset,version", [(REVISED_A, 4), (DEEP_A, 5)])
+def test_standalone_lifecycle(tmp_path, monkeypatch, preset, version):
     gym = ModuleType("gymnasium")
     gym.registry = {}
     gym.register = lambda **kw: gym.registry.update({kw["id"]: SimpleNamespace(**kw)})
@@ -135,9 +136,11 @@ def test_standalone_format4_lifecycle(tmp_path, monkeypatch):
     def run(label, mode, request, parent=None):
         out = tmp_path / label
         path = tmp_path / (label + ".json")
-        doc = dict(preset=REVISED_A, control=dict(request_violation_mode=request),
+        doc = dict(preset=preset, control=dict(request_violation_mode=request),
                    runtime=dict(num_envs=2, updates=int(mode == "train"), eval_steps=5, headless=True,
                                 physical_diagnostics=True, output_dir=str(out), device="cpu"))
+        if preset == DEEP_A and parent:
+            doc["scenario"] = dict(horizontal_distance_range=[1., 2.], goal_z_range=[.5, 1.5])
         path.write_text(json.dumps(doc))
         argv = ["--task", "MARL", "--config", str(path), "--mode", mode]
         if parent:
@@ -145,7 +148,9 @@ def test_standalone_format4_lifecycle(tmp_path, monkeypatch):
         launcher._run(parser.parse_args(argv))
         folder, = (out / "MARL").iterdir()
         meta = json.loads((folder / "metadata.json").read_text())
-        assert meta["contract"]["state_dim"] == 41
+        assert meta["contract"]["state_dim"] == 41 and meta["contract"]["preset"] == preset
+        if preset == DEEP_A and parent:
+            assert meta["scenario"]["goal_z_range"] == [.5, 1.5]
         if mode == "train":
             d = json.loads((folder / "metrics.jsonl").read_text())["diagnostics"]
         else:
@@ -154,14 +159,17 @@ def test_standalone_format4_lifecycle(tmp_path, monkeypatch):
         return folder / "checkpoints/final.pt"
 
     cp = run("fresh", "train", "recovery")
-    assert torch.load(cp, weights_only=True)["format_version"] == 4
+    assert torch.load(cp, weights_only=True)["format_version"] == version
     for mode in ["fixed", "hybrid", "strict_pair"]:
-        with pytest.raises(ValueError, match="marl-a-v2.*standalone"):
+        with pytest.raises(ValueError, match=preset + ".*standalone"):
             curriculum.resolve_curriculum(plan(mode), cp)
     continued = run("resumed", "train", "recovery", cp)
     assert asdict(load_checkpoint(continued).progress) == dict(updates=2, vector_steps=32, transitions=64)
     run("frozen", "evaluate", "strict", continued)
     for mode, wrong in [("train", "strict"), ("evaluate", "recovery")]:
         with pytest.raises(ValueError, match="requires"):
-            run("wrong", mode, wrong, cp)
+            run("wrong", mode, wrong, continued)
+    if preset == DEEP_A:
+        with pytest.raises(ValueError, match="match checkpoint stage"):
+            run("cross-stage", "evaluate", "strict", cp)
     assert modes == ["recovery", "recovery", "strict"]
