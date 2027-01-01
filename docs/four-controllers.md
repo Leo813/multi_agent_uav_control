@@ -201,6 +201,48 @@ uses population variance and is undefined at target variance ≤ 1e-12.
 Actor norms include log standard deviations. Both norms are measured before
 the existing joint clip.
 
+## D+ precision transition
+
+Stage 2B is an explicit workflow for the selected format 5 Stage 2 learner.
+Format 6 records the training phase, active radius, payment schedule, source
+hash, block parent and progress. Strict tests use only a terminal +200. The
+source network, optimizer, observation, motor and normalization contracts
+stay unchanged. Neither the generic curriculum nor standalone training can
+launch a precision campaign.
+
+From the repository root, inspect the dry plan without loading Isaac Sim.
+
+```bat
+python -B -m dev.precision_transition
+```
+
+For a fresh authorized experiment, use the review package's reproduction
+steps to prepare a new ignored validation directory with its native backend,
+plans, verification manifest and empty ledger. The following command runs
+that backend, including the headless probes, live pauses and bounded training.
+
+```bat
+python -B -u -m dev.precision_transition --execute outputs\validation\8F11
+```
+
+The driver runs two seeds per probe in A through E order. Only the worse
+seed on A selects the first phase. At 85%, 60%, 30% or below 30%, begin
+with Final, Outer 50, Outer 100 or Radius 35 respectively. Phases advance
+in reverse order of this list. All share 180 additional updates, reviewed
+every 30. Each seed must complete 64 flights and fail physically on at most
+15%. Clearance requires 85% success except Outer 100 which requires 60%.
+Final needs two consecutive passing pairs. Rank all passing Final pairs
+using the D+ priorities above. A cap without a streak yields no continuation.
+
+Radius 35 uses a 0.35 m hold. Subsequent phases use 0.30 m. Both split
+phases pay a one-time credit after 150 continuous steps inside 0.40 m and
+the remaining balance to 200 on full success. The active and outer holds
+run concurrently. Failure and timeout-only flights keep past credits and
+receive no new award. Final removes the credit. Goals, flag and counters
+are episode-local and never enter actor or critic inputs. The active hold
+in approach summaries uses the mission radius. Incidental 0.25 m holds
+on looser missions are partial and cannot establish success at 0.25 m.
+
 ## Progression
 
 Each `strict_pair` plan starts fresh at seed 0, with 512 environments and

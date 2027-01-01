@@ -386,6 +386,13 @@ def test_phase4_shared_episode_code_is_pinned():
     original = restore_actuation(restore_comparison(actuation, "actuation"))
     assert hashlib.sha256(original.encode()).hexdigest() == "7a36de30f4436db14eaecbe8754d0c4138a67d4addae1fec8089c04ff37ac14f"
     navigation = (TASK_DIR / "_navigation.py").read_text(encoding="utf-8")
+    # Reverse only the exact opt-in Stage 2B change before checking the original fingerprint.
+    precision = """    amount = getattr(task.cfg, "outer_bonus", 0)
+    task.bonus = success * task.cfg.goal.bonus
+    if amount:
+        task.bonus = _comparison.split_payment(task, success, failure, timeout, amount)"""
+    assert navigation.count(precision) == 1
+    navigation = navigation.replace(precision, "    task.bonus = success * task.cfg.goal.bonus")
     navigation = restore_legacy_navigation(restore_comparison(navigation, "navigation"))
     assert hashlib.sha256(navigation.encode()).hexdigest() == "c402e594d9311ac5e1212c4f44be4fe6481a462e6cc98f39e7cd7e651aaf5476"
 

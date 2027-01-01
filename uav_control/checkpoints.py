@@ -23,7 +23,8 @@ FORMAT_VERSION = 2
 COMPARISON_VERSION = 3
 REVISED_A_VERSION = 4
 DEEP_A_VERSION = 5
-PRESETS = {COMPARISON_VERSION: PRESET, REVISED_A_VERSION: REVISED_A, DEEP_A_VERSION: DEEP_A}
+PRECISION_VERSION = 6
+PRESETS = {PRECISION_VERSION: DEEP_A, COMPARISON_VERSION: PRESET, REVISED_A_VERSION: REVISED_A, DEEP_A_VERSION: DEEP_A}
 SEMANTICS = 'frozen-normalizers-population-variance-v1'
 
 
@@ -45,6 +46,7 @@ def configuration(learner):
         return dict(algorithm='ppo' if learner.task == 'SARL' else 'mappo',
                     task=learner.task, preset=learner.contract["preset"], contract=learner.contract,
                     **({"scenario": learner.scenario} if learner.contract["preset"] == DEEP_A else {}),
+                    **({"precision": learner.precision} if hasattr(learner, "precision") else {}),
                     control=learner.control, rewards=learner.rewards,
                     dtype=str(learner.dtype), semantics=SEMANTICS,
                     networks={a: asdict(m.config) for a, m in learner.models.items()},
@@ -96,6 +98,8 @@ def save_checkpoint(path, trainer: Trainer, *, include_environment=False):
     version = COMPARISON_VERSION if isinstance(learner, ComparisonLearner) else FORMAT_VERSION
     if isinstance(learner, RevisedALearner):
         version = DEEP_A_VERSION if learner.contract["preset"] == DEEP_A else REVISED_A_VERSION
+    if hasattr(learner, "precision"):
+        version = PRECISION_VERSION
     payload = _data_only(dict(format_version=version, configuration=configuration(learner), agents=agents,
                              progress=asdict(trainer.progress), rng=_rng_state(), device=str(learner.device),
                              torch_version=str(torch.__version__),
@@ -204,8 +208,10 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
     cfg = payload['configuration']
     comparison = version in PRESETS
     extra = ('task', 'preset', 'contract', 'control', 'rewards') if comparison else ()
-    if version == DEEP_A_VERSION:
+    if version in (DEEP_A_VERSION, PRECISION_VERSION):
         extra += ('scenario',)
+    if version == PRECISION_VERSION:
+        extra += ('precision',)
     _keys(cfg, ('algorithm', 'dtype', 'semantics', 'networks', 'learners', *extra), 'configuration')
     if cfg['algorithm'] not in ('ppo', 'mappo') or cfg['semantics'] != SEMANTICS:
         raise ValueError("Unsupported learner or normalization semantics")
@@ -242,11 +248,14 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
             if cfg['preset'] != PRESETS[version]:
                 raise ValueError("Checkpoint version and preset disagree")
             document = {k: cfg[k] for k in ('preset', 'networks', 'learners', 'control', 'rewards')}
-            if version == DEEP_A_VERSION:
+            if version in (DEEP_A_VERSION, PRECISION_VERSION):
                 document['scenario'] = cfg['scenario']
             experiment = resolve(cfg['task'], document)
             factory = RevisedALearner if version != COMPARISON_VERSION else ComparisonLearner
             learner = factory(experiment, device, dtype)
+            if version == PRECISION_VERSION:
+                from .precision import bind
+                bind(learner, cfg["precision"])
             if configuration(learner) != cfg:
                 raise ValueError("Incompatible comparison checkpoint contract")
         else:
@@ -256,6 +265,11 @@ def load_checkpoint(path, *, device='cpu', expected_learner=None, enable_legacy_
     _keys(payload['agents'], _parts(learner), 'agents')
     _keys(payload['progress'], ('updates', 'vector_steps', 'transitions'), 'progress')
     progress = Progress(**payload['progress'])
+    if version == PRECISION_VERSION:
+        from .precision import validate_progress
+        validate_progress(cfg["precision"], progress)
+        if payload["interaction"] is not None:
+            raise ValueError("Precision checkpoints require fresh native episodes")
     if comparison and (progress.vector_steps != progress.updates * learner.horizon
                        or progress.transitions < progress.vector_steps):
         raise ValueError("Inconsistent comparison counters")
