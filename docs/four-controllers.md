@@ -243,6 +243,37 @@ are episode-local and never enter actor or critic inputs. The active hold
 in approach summaries uses the mission radius. Incidental 0.25 m holds
 on looser missions are partial and cannot establish success at 0.25 m.
 
+## D+ wind curriculum
+
+The dedicated wind driver accepts the reviewed update 420 Final learner
+and follows W, N, WN, Stage 3, Stage 3B and Stage 4. Inspect the plan from
+the repository root without starting Isaac Sim.
+
+```bat
+python -B -m dev.wind_curriculum
+```
+
+Only a prepared validation directory with the reviewed local native backend,
+preflight hashes and campaign ledger supports execution. The 8F.12 review
+package includes those backend scripts and fresh setup instructions.
+For an explicitly authorized run use the prepared directory once.
+
+```bat
+python -B -u -m dev.wind_curriculum --execute outputs/validation/8F12
+```
+
+Format 7 records the wind objective, geometry, parent hash and stage-local
+block offset separately from retained learner progress. All missions use
+150 consecutive steps inside 0.30 m and terminal-only +200. Every 30
+updates the live trainer pauses for two strict seeds. Stages 3 and 3B
+require 85% completed success, at most 15% failures and 55 of the 64
+initial rows winning per seed. Stage 4 requires 95% success and at most
+5% failures. Initial outcomes there are descriptive only. Two consecutive
+passing pairs qualify before the stage cap check (600, 360, 1200 updates).
+Use the highest D+ rank across all passing pairs per stage, including
+isolated passes. Each fresh block restores the learner and starts new
+episodes. Discarded tails remain charged. A blocked stage ends the run.
+
 ## Progression
 
 Each `strict_pair` plan starts fresh at seed 0, with 512 environments and

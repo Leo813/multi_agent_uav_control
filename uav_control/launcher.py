@@ -143,6 +143,9 @@ def prepare_experiment(args, loaded=None):
         validate_learner(args.task, loaded.learner)
     experiment = resolve(args.task, document, overrides,
                          configuration(loaded.learner) if loaded else None)
+    if "wind_stage" in experiment:
+        from .wind_curriculum import validate_parent
+        validate_parent(args, loaded, experiment)
     if "precision" in experiment:
         from .precision import validate_parent
         validate_parent(args, loaded, experiment)
@@ -236,6 +239,9 @@ def _run(args):
         experiment = prepare_experiment(args, loaded)
         if loaded and args.device != "cpu":
             loaded = _load_parent(args, args.device)
+    if "wind_stage" in experiment:
+        from .wind_curriculum import validate_parent
+        validate_parent(args, loaded, experiment)
     if "precision" in experiment:
         from .precision import validate_parent
         validate_parent(args, loaded, experiment)
@@ -278,6 +284,11 @@ def _run(args):
         metadata_record["comparison"] = learner.contract
     elif experiment.get("preset") in A_PRESETS:
         metadata_record["contract"] = learner.contract
+    if "wind_stage" in experiment:
+        from .wind_curriculum import bind
+        if args.mode == "train":
+            bind(learner, experiment["wind_stage"])
+        metadata_record["wind_stage"] = experiment["wind_stage"]
     if "precision" in experiment:
         from .precision import bind
         if args.mode == "train":
@@ -308,7 +319,7 @@ def _run(args):
                 native.close()
 
 
-def main(argv=None, *, precision_driver=False):
+def main(argv=None, *, precision_driver=False, wind_driver=False):
     try:
         from isaaclab.app import AppLauncher
     except ModuleNotFoundError as error:
@@ -321,6 +332,8 @@ def main(argv=None, *, precision_driver=False):
     try:
         loaded = _load_parent(args, "cpu")
         args._experiment = prepare_experiment(args, loaded)
+        if "wind_stage" in args._experiment and not wind_driver:
+            raise ValueError("Use the bounded wind driver")
         if "precision" in args._experiment and not precision_driver:
             raise ValueError("Use the bounded precision driver")
         if args.enable_legacy_kl and not args.managed_outputs:
